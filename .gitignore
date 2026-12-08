@@ -1,0 +1,35 @@
+# secrets
+.env
+.env.*
+!.env.example
+config/secrets/
+*.keystore
+*.jks
+
+# android signing
+android/keystore.properties
+android/release/
+android/.kotlin/
+android/.idea/
+*.iml
+
+# android build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+
+# local coding-agent config
+.opencode/
+opencode.json
+
+# local logs and audio
+*.log
+*.wav
+*.pcm
+/tmp/
+
+# local UI previews
+tmp-ui/
