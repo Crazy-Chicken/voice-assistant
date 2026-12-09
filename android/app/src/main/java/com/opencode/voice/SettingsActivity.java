@@ -1274,7 +1274,7 @@ public class SettingsActivity extends AppCompatActivity {
                 content.addView(roots);
                 content.addView(muted("Медиатека доступна после разрешения. Для документов добавь папку через системный выбор. Android не разрешает выбирать корень памяти или Download — выбирай Documents или подпапку. Для записи в списке должно быть «чтение и запись»; если указано «только чтение», удали папку и добавь заново."));
             } else if (McpManager.TYPE_MUSIC.equals(server.type)) {
-                content.addView(muted("Громкость и кнопки play/pause, следующий/предыдущий трек. Для Яндекс Музыки можно открыть поиск по названию."));
+                content.addView(muted("Громкость и кнопки play/pause, следующий/предыдущий трек. Поиск композиции открывается в установленном музыкальном приложении; если приложений несколько, Android предложит выбрать."));
             } else if (McpManager.TYPE_ACTIONS.equals(server.type)) {
                 content.addView(muted("Открытие ссылок и приложений, будильник, таймер, «Поделиться», локальные уведомления, состояние батареи и сети, текущее время, события календаря и напоминания. Действия требуют подтверждения, статус батареи/сети и текущее время — нет."));
             }
@@ -1590,7 +1590,6 @@ public class SettingsActivity extends AppCompatActivity {
         String[] items = {
                 "Exa Web Search · готовый удалённый MCP",
                 "Google Drive · официальный MCP (OAuth, preview)",
-                "Яндекс Музыка · почему нет MCP",
                 "Свой HTTP MCP"
         };
         new MaterialAlertDialogBuilder(this)
@@ -1619,16 +1618,6 @@ public class SettingsActivity extends AppCompatActivity {
                                         showAddMcpDialog("Google Drive",
                                                 "https://drivemcp.googleapis.com/mcp/v1"))
                                 .setNegativeButton("Закрыть", null)
-                                .show();
-                    } else if (which == 2) {
-                        new MaterialAlertDialogBuilder(this)
-                                .setTitle("Яндекс Музыка")
-                                .setMessage("Готового удалённого MCP для управления приложением Яндекс Музыки на Android нет. "
-                                        + "Существующие MCP-серверы работают локально через stdio/macOS и не управляют "
-                                        + "Android-приложением. В приложении добавлены стандартные Android-кнопки "
-                                        + "play/pause, next/previous и громкость, а также открытие поиска в Яндекс Музыке "
-                                        + "через инструмент «Управление музыкой».")
-                                .setNegativeButton("Понятно", null)
                                 .show();
                     } else {
                         showAddMcpDialog(null, null);

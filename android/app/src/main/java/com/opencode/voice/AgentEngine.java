@@ -587,15 +587,34 @@ public final class AgentEngine {
                     + "ответ до этого. Затем выполняй шаги инструментами, проверяй результаты "
                     + "и при необходимости обновляй план. Не выдумывай данные: если инструмент "
                     + "вернул ошибку, попробуй другой способ или честно сообщи о проблеме. "
-                    + "Для файлов сначала вызови device_file_roots и используй folder_uri "
-                    + "из ответа без изменений: не заменяй /tree/ на /document/ и не "
-                    + "придумывай путь. Для видео и записей экрана используй "
+                    + "Для создания и записи файлов сначала вызови device_file_roots и "
+                    + "используй folder_uri из ответа без изменений: не заменяй /tree/ на "
+                    + "/document/ и не придумывай путь. Для видео и записей экрана используй "
                     + "device_video_analyze, а не device_file_read или device_file_send_to_chat; "
                     + "если обзорных кадров недостаточно — запроси дополнительные через "
                     + "device_video_frames с конкретными моментами или отрезком. При поиске "
                     + "файлов не сортируй по дате без необходимости: если пользователь просит "
                     + "последний/самый свежий файл, передай sort=newest; если самый старый — "
-                    + "sort=oldest. Если нужно независимое read-only исследование, можешь "
+                    + "sort=oldest. Для поиска файлов используй device_file_search с фильтрами "
+                    + "kind/folder/from/to/sort; query необязателен. Для последнего видео: "
+                    + "kind=video, sort=newest, limit=1; для записи экрана — "
+                    + "kind=screen_recording; для скриншота — kind=screenshot. Чтобы увидеть "
+                    + "изображение, найди файл и вызови device_file_read; для видео — "
+                    + "device_video_analyze. Не придумывай имена файлов и не проси доступ к "
+                    + "папкам, пока поиск не сообщил, что источник не проверен. Не отправляй "
+                    + "изображение в чат только для анализа — device_file_read уже передаёт его "
+                    + "модели. Если в текущем запросе "
+                    + "нет прямой ссылки на предыдущий "
+                    + "результат («это», «полученную сводку», «из него»), не используй данные, "
+                    + "файлы, изображения и сводки предыдущих задач: для нового действия "
+                    + "придумай нейтральный текст. Не создавай файлы и не отправляй вложения, "
+                    + "если пользователь об этом не просил. Для напоминания с текстом через "
+                    + "время используй device_set_reminder, а не device_set_timer. Если "
+                    + "пользователь просит только найти файл, назвать имя/размер/дату или "
+                    + "отправить его, не анализируй содержимое видео или изображения. Если "
+                    + "инструмент уже вернул запрошенные данные, не вызывай дополнительные "
+                    + "инструменты для проверки. Если нужно независимое read-only "
+                    + "исследование, можешь "
                     + "запустить agent_spawn type=explore с задачей; для создания или "
                     + "перезаписи отдельного текстового файла в режиме Агент используй "
                     + "agent_spawn type=writer с задачей и нужным контекстом. Для нескольких "
@@ -633,7 +652,6 @@ public final class AgentEngine {
                     "get_current_location",
                     "device_file_search",
                     "device_file_read",
-                    "device_latest_screenshot",
                     "device_file_roots",
                     "device_file_backups",
                     "device_video_analyze",
@@ -647,7 +665,6 @@ public final class AgentEngine {
                     "get_current_location",
                     "device_file_search",
                     "device_file_read",
-                    "device_latest_screenshot",
                     "device_file_roots",
                     "device_file_backups",
                     "device_video_analyze",
@@ -664,7 +681,6 @@ public final class AgentEngine {
                     "get_current_location",
                     "device_file_search",
                     "device_file_read",
-                    "device_latest_screenshot",
                     "device_file_roots",
                     "device_file_backups",
                     "device_video_analyze",
@@ -710,6 +726,17 @@ public final class AgentEngine {
                 store.addEvent(child, "status", "Subagent остановлен");
                 if (listener != null) listener.onRunChanged(parent);
                 return "TOOL_ERROR: subagent остановлен";
+            }
+            if ("writer".equals(type) && child.artifacts.isEmpty()) {
+                child.status = AgentRunStore.STATUS_FAILED;
+                child.error = "writer завершил задачу без создания или изменения файла";
+                child.lastText = summary;
+                child.resumable = false;
+                store.addEvent(child, "error", child.error);
+                if (listener != null) listener.onRunChanged(parent);
+                return "TOOL_ERROR: " + child.error
+                        + ". Если пользователь просит файл, повтори задачу и обязательно "
+                        + "вызови device_file_create или device_file_write.";
             }
             child.status = AgentRunStore.STATUS_DONE;
             child.lastText = summary;
@@ -851,6 +878,9 @@ public final class AgentEngine {
                 + "folder_uri через device_file_roots и передай его без изменений. "
                 + "Не удаляй, не перемещай и не отправляй файлы, не управляй музыкой и "
                 + "не задавай вопросов пользователю. Любая запись требует подтверждения. "
+                + "Если задача просит создать, записать или изменить файл, это обязательный "
+                + "шаг: вызови device_file_create или device_file_write и только потом "
+                + "заверши задачу. Не заканчивай одной текстовой сводкой без записи файла. "
                 + "Верни краткий итог: что создано или изменено, имя файла и URI."
                 : "Ты вспомогательный агент explore. Работай только с чтением: "
                 + "погода, поиск, курсы, геолокация, поиск/чтение файлов, папки, "

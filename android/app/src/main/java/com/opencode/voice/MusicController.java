@@ -1,20 +1,17 @@
 package com.opencode.voice;
 
+import android.app.SearchManager;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioManager;
-import android.net.Uri;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.view.KeyEvent;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /** Standard Android media controls exposed as a built-in tool. */
 public final class MusicController {
-    private static final String YANDEX_MUSIC = "ru.yandex.music";
-
     private MusicController() {
     }
 
@@ -50,8 +47,8 @@ public final class MusicController {
             case "stop":
                 mediaKey(audio, KeyEvent.KEYCODE_MEDIA_STOP);
                 return "Остановил воспроизведение.";
-            case "open_yandex_search":
-                return openYandexSearch(context, query);
+            case "search":
+                return openMusicSearch(context, query);
             default:
                 return "TOOL_ERROR: неизвестное действие " + action;
         }
@@ -71,30 +68,18 @@ public final class MusicController {
                 KeyEvent.ACTION_UP, code, 0));
     }
 
-    private static String openYandexSearch(Context context, String query) {
+    private static String openMusicSearch(Context context, String query) {
         String text = query == null ? "" : query.trim();
         if (text.isEmpty()) return "TOOL_ERROR: укажите query";
+        Intent intent = new Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH);
+        intent.putExtra(SearchManager.QUERY, text);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
-            String encoded = URLEncoder.encode(text, StandardCharsets.UTF_8.name());
-            Intent intent = new Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://music.yandex.ru/search?text=" + encoded));
-            intent.setPackage(YANDEX_MUSIC);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);
-            return "Открыл поиск «" + text + "» в Яндекс Музыке.";
+            return "Открыл поиск «" + text + "» в музыкальном приложении.";
         } catch (Exception e) {
-            try {
-                Intent launch = context.getPackageManager()
-                        .getLaunchIntentForPackage(YANDEX_MUSIC);
-                if (launch == null) {
-                    return "TOOL_ERROR: Яндекс Музыка не установлена";
-                }
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                context.startActivity(launch);
-                return "Открыл Яндекс Музыку. Поиск по ссылке не поддержан приложением.";
-            } catch (Exception ignored) {
-                return "TOOL_ERROR: не удалось открыть Яндекс Музыку";
-            }
+            return "TOOL_ERROR: не найдено приложение, поддерживающее поиск музыки. "
+                    + "Установите или выберите музыкальное приложение вручную.";
         }
     }
 }

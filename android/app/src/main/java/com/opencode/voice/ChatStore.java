@@ -129,6 +129,59 @@ public class ChatStore {
         save();
     }
 
+    public boolean hasAssistantForRun(String sessionId, String runId) {
+        if (runId == null || runId.isEmpty()) return false;
+        Session session = get(sessionId);
+        if (session == null) return false;
+        for (Message message : session.messages) {
+            if ("assistant".equals(message.role) && runId.equals(message.agentRunId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean hasAssistantNear(String sessionId, String content, long createdAt) {
+        if (content == null || content.trim().isEmpty()) return false;
+        Session session = get(sessionId);
+        if (session == null) return false;
+        String expected = content.trim();
+        for (Message message : session.messages) {
+            if (!"assistant".equals(message.role)) continue;
+            if (message.content == null || !expected.equals(message.content.trim())) continue;
+            if (Math.abs(message.createdAt - createdAt) <= 5L * 60L * 1000L) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void insertMessage(String id, String role, String content,
+                              String agentRunId, long createdAt) {
+        Session session = ensure(id);
+        Message message = new Message(role, content,
+                createdAt > 0 ? createdAt : System.currentTimeMillis());
+        message.agentRunId = agentRunId == null ? "" : agentRunId;
+        int index = session.messages.size();
+        for (int i = 0; i < session.messages.size(); i++) {
+            if (session.messages.get(i).createdAt > message.createdAt) {
+                index = i;
+                break;
+            }
+        }
+        session.messages.add(index, message);
+        session.messageCount = session.messages.size();
+        if (index == session.messages.size() - 1) {
+            session.preview = previewOf(content);
+        }
+        session.updatedAt = Math.max(session.updatedAt, message.createdAt);
+        session.loaded = true;
+        if (DEFAULT_TITLE.equals(session.title) && "user".equals(role)) {
+            session.title = titleFromText(content);
+        }
+        save();
+    }
+
     public void appendAttachment(String id, String role, String content,
                                  ChatAttachment attachment) {
         if (attachment == null) {

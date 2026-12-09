@@ -10,7 +10,9 @@ import org.json.JSONObject;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -194,17 +196,32 @@ public class McpManager {
                     toolRefs.put("get_current_location", ref(server, "get_current_location", TYPE_LOCATION));
                 } else if (TYPE_FILES.equals(server.type)) {
                     addTool(tools, server, "device_file_search",
-                            "Найти файлы на телефоне по имени. Возвращает имя, размер, тип и URI файла. Для запроса «последний/самый свежий» передай sort=newest; для «самый старый» — sort=oldest; иначе используется сортировка по имени.",
-                            schema("query", "string", "Часть имени файла", true,
-                                    "limit", "integer", "Максимум результатов, 1–20", false,
-                                    "sort", "string", "name (по умолчанию), newest или oldest", false));
+                            "Найти файлы на телефоне по имени, типу, папке и дате. "
+                                    + "Возвращает метаданные: имя, размер, MIME, дату, "
+                                    + "длительность/размеры, папку и URI. Фильтры можно "
+                                    + "не указывать — вернутся самые свежие файлы. Для "
+                                    + "последнего видео: kind=video, sort=newest, limit=1. "
+                                    + "Для записи экрана: kind=screen_recording. Для "
+                                    + "скриншота: kind=screenshot. Для чтения результата "
+                                    + "используй device_file_read, для видео — "
+                                    + "device_video_analyze. Не придумывай имена файлов.",
+                            schema("query", "string",
+                                            "Необязательная часть имени файла", false,
+                                    "kind", "string",
+                                            "any, image, video, audio, document, text, archive, apk, screenshot или screen_recording", false,
+                                    "folder", "string",
+                                            "Часть пути или имя папки: Download, Telegram, DCIM, Screenshots", false,
+                                    "from", "string",
+                                            "Начало периода: YYYY-MM-DD или YYYY-MM-DD HH:mm", false,
+                                    "to", "string",
+                                            "Конец периода (не включая): YYYY-MM-DD или YYYY-MM-DD HH:mm", false,
+                                    "date_field", "string",
+                                            "added (по умолчанию) или modified", false,
+                                    "sort", "string",
+                                            "newest (по умолчанию), oldest, name, size_desc или size_asc", false,
+                                    "limit", "integer", "Максимум результатов, 1–50", false));
                     toolRefs.put("device_file_search",
                             ref(server, "device_file_search", TYPE_FILES));
-                    addTool(tools, server, "device_latest_screenshot",
-                            "Найти самый свежий скриншот и передать его изображение модели для описания.",
-                            schema());
-                    toolRefs.put("device_latest_screenshot",
-                            ref(server, "device_latest_screenshot", TYPE_FILES));
                     addTool(tools, server, "device_video_analyze",
                             "Проанализировать видео или запись экрана: адаптивно выбрать ключевые кадры по всему видео (равномерное покрытие + смены сцен) и распознать речь, если настроен STT провайдера. Используй этот инструмент для видео, а не device_file_read или device_file_send_to_chat.",
                             schema("uri", "string", "URI видео из device_file_search", true,
@@ -221,12 +238,17 @@ public class McpManager {
                     toolRefs.put("device_video_frames",
                             ref(server, "device_video_frames", TYPE_FILES));
                     addTool(tools, server, "device_file_read",
-                            "Прочитать текстовый файл с телефона по URI, полученному из поиска.",
+                            "Прочитать текстовый файл или передать изображение vision-модели "
+                                    + "по URI из device_file_search. Для видео используй "
+                                    + "device_video_analyze.",
                             schema("uri", "string", "content:// URI файла", true));
                     toolRefs.put("device_file_read",
                             ref(server, "device_file_read", TYPE_FILES));
                     addTool(tools, server, "device_file_send_to_chat",
-                            "Добавить найденный файл в текущий чат как вложение. Не анализирует содержимое; для видео используй device_video_analyze.",
+                            "Добавить найденный файл в текущий чат как вложение. Используй "
+                                    + "только когда пользователь явно просит отправить файл; "
+                                    + "не используй для анализа изображения. Для видео используй "
+                                    + "device_video_analyze, для изображения — device_file_read.",
                             schema("uri", "string", "content:// URI файла", true));
                     toolRefs.put("device_file_send_to_chat",
                             ref(server, "device_file_send_to_chat", TYPE_FILES));
@@ -279,12 +301,15 @@ public class McpManager {
                             ref(server, "device_file_backups", TYPE_FILES));
                 } else if (TYPE_MUSIC.equals(server.type)) {
                     addTool(tools, server, "device_music_control",
-                            "Управлять музыкой на телефоне: громкость, play/pause, следующий/предыдущий трек, открыть поиск в Яндекс Музыке.",
+                            "Управлять музыкой на телефоне: громкость, play/pause, "
+                                    + "следующий/предыдущий трек и поиск композиции в "
+                                    + "музыкальном приложении. Если приложений несколько, "
+                                    + "Android предложит выбрать нужное.",
                             schema("action", "string",
-                                    "volume_up, volume_down, set_volume, play_pause, next, previous, stop, open_yandex_search",
+                                    "volume_up, volume_down, set_volume, play_pause, next, previous, stop, search",
                                     true,
                                     "percent", "integer", "Громкость 0–100 для set_volume", false,
-                                    "query", "string", "Поисковый запрос для open_yandex_search", false));
+                                    "query", "string", "Поисковый запрос для search", false));
                     toolRefs.put("device_music_control",
                             ref(server, "device_music_control", TYPE_MUSIC));
                 } else if (TYPE_ACTIONS.equals(server.type)) {
@@ -306,7 +331,8 @@ public class McpManager {
                     toolRefs.put("device_set_alarm",
                             ref(server, "device_set_alarm", TYPE_ACTIONS));
                     addTool(tools, server, "device_set_timer",
-                            "Установить таймер на указанное число секунд.",
+                            "Установить системный таймер обратного отсчёта. Не используй для "
+                                    + "напоминаний с текстом: для них есть device_set_reminder.",
                             schema("seconds", "integer", "Длительность в секундах", true,
                                     "message", "string", "Подпись таймера", false));
                     toolRefs.put("device_set_timer",
@@ -317,7 +343,9 @@ public class McpManager {
                     toolRefs.put("device_share_text",
                             ref(server, "device_share_text", TYPE_ACTIONS));
                     addTool(tools, server, "device_notify",
-                            "Показать локальное уведомление на телефоне.",
+                            "Показать локальное уведомление сейчас. Если пользователь просит "
+                                    + "придумать текст, используй нейтральный текст и не "
+                                    + "подставляй данные из предыдущих задач.",
                             schema("title", "string", "Заголовок", false,
                                     "text", "string", "Текст уведомления", true));
                     toolRefs.put("device_notify",
@@ -347,7 +375,10 @@ public class McpManager {
                     toolRefs.put("device_add_calendar_event",
                             ref(server, "device_add_calendar_event", TYPE_ACTIONS));
                     addTool(tools, server, "device_set_reminder",
-                            "Поставить локальное напоминание с уведомлением. Укажи delay_seconds, delay_minutes или time в формате HH:mm.",
+                            "Поставить локальное напоминание с уведомлением и полным текстом. "
+                                    + "Используй, когда просят «напомни через N секунд/минут» "
+                                    + "или «уведоми в HH:mm»; укажи delay_seconds, "
+                                    + "delay_minutes или time в формате HH:mm.",
                             schema("title", "string", "Заголовок напоминания", false,
                                     "text", "string", "Текст напоминания", true,
                                     "delay_seconds", "integer", "Через сколько секунд", false,
@@ -455,7 +486,7 @@ public class McpManager {
                 }
                 if (!hasType(TYPE_MUSIC)) {
                     Server music = defaultServer("builtin_music", "Управление музыкой", TYPE_MUSIC,
-                            "Громкость, play/pause, переключение треков, поиск в Яндекс Музыке.");
+                            "Громкость, play/pause, переключение треков, поиск в музыкальном приложении.");
                     music.enabled = false;
                     servers.add(music);
                 }
@@ -497,7 +528,7 @@ public class McpManager {
         files.enabled = false;
         servers.add(files);
         Server music = defaultServer("builtin_music", "Управление музыкой", TYPE_MUSIC,
-                "Громкость, play/pause, переключение треков, поиск в Яндекс Музыке.");
+                "Громкость, play/pause, переключение треков, поиск в музыкальном приложении.");
         music.enabled = false;
         servers.add(music);
         Server actions = defaultServer("builtin_actions", "Действия на телефоне",
@@ -597,33 +628,45 @@ public class McpManager {
     }
 
     private String files(ToolRef ref, JSONObject args) throws Exception {
-        if ("device_latest_screenshot".equals(ref.remoteName)) {
-            List<FileTools.FoundFile> found = FileTools.latestImages(context, true, 1);
-            if (found.isEmpty()) {
-                return "TOOL_ERROR: скриншоты не найдены. Проверьте разрешение на фото/видео.";
-            }
-            FileTools.FoundFile file = found.get(0);
-            VisionAttachment image = FileTools.readImage(context, file.uri);
-            visionImages.add(image);
-            return "Последний скриншот: " + file.name + ". Изображение передано модели для анализа.";
-        }
         if ("device_file_search".equals(ref.remoteName)) {
-            String query = args.optString("query", "").trim();
-            if (query.isEmpty()) return "TOOL_ERROR: укажите часть имени файла";
-            int limit = Math.max(1, Math.min(20, args.optInt("limit", 10)));
-            String sort = args.optString("sort", "name");
-            List<FileTools.FoundFile> found = FileTools.search(context, query, limit, sort);
+            FileTools.SearchFilter filter = new FileTools.SearchFilter();
+            filter.query = args.optString("query", "").trim();
+            filter.kind = args.optString("kind", "any").trim();
+            filter.folder = args.optString("folder", "").trim();
+            filter.from = args.optString("from", "").trim();
+            filter.to = args.optString("to", "").trim();
+            filter.dateField = args.optString("date_field", "added").trim();
+            filter.sort = args.optString("sort", "newest").trim();
+            filter.limit = Math.max(1, Math.min(50, args.optInt("limit", 10)));
+            List<FileTools.FoundFile> found = FileTools.search(context, filter);
+            List<String> roots = FileTools.roots(context);
             if (found.isEmpty()) {
-                return "Файлы не найдены. Проверьте разрешение и добавьте папку доступа в настройках инструментов.";
+                return "Ничего не найдено. Проверены: Медиатека"
+                        + (roots.isEmpty() ? "; папки SAF не подключены"
+                        : "; папок доступа: " + roots.size())
+                        + ". Попробуй изменить kind/folder/query/даты. Для не-медиа "
+                        + "файлов нужна папка доступа в настройках инструментов.";
             }
             StringBuilder out = new StringBuilder("Найденные файлы: ").append(found.size());
             for (int i = 0; i < found.size(); i++) {
                 FileTools.FoundFile file = found.get(i);
                 out.append("\n").append(i + 1).append(". ").append(file.name)
                         .append(" · ").append(FileTools.humanSize(file.size))
-                        .append(" · ").append(file.mime)
-                        .append(" · ").append(file.source)
-                        .append("\n").append(file.uri);
+                        .append(" · ").append(file.mime);
+                long date = file.dateAdded > 0 ? file.dateAdded : file.dateModified;
+                String dateText = formatFileDate(date);
+                if (!dateText.isEmpty()) out.append(" · ").append(dateText);
+                if (file.durationMs > 0) {
+                    out.append(" · ").append(formatVideoTime(file.durationMs));
+                }
+                if (file.width > 0 && file.height > 0) {
+                    out.append(" · ").append(file.width).append("×").append(file.height);
+                }
+                out.append(" · ").append(file.source);
+                if (file.folder != null && !file.folder.isEmpty()) {
+                    out.append("\nПапка: ").append(file.folder);
+                }
+                out.append("\nURI: ").append(file.uri);
             }
             return out.toString();
         }
@@ -789,6 +832,12 @@ public class McpManager {
     private String formatVideoTime(long ms) {
         long total = Math.max(0, ms / 1000);
         return String.format(Locale.getDefault(), "%02d:%02d", total / 60, total % 60);
+    }
+
+    private String formatFileDate(long ms) {
+        if (ms <= 0) return "";
+        return new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                .format(new Date(ms));
     }
 
     private String music(JSONObject args) {

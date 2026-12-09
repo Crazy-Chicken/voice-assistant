@@ -204,6 +204,7 @@ public class MainActivity extends AppCompatActivity
             voiceMode = true;
         }
         ensureCurrentSession();
+        recoverMissingAgentReplies();
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
 
         buildUi();
@@ -297,7 +298,9 @@ public class MainActivity extends AppCompatActivity
         String savedSession = prefs.getString("currentSessionId", "");
         if (!savedSession.isEmpty()) currentSessionId = savedSession;
         chatStore.reload();
+        agentRunStore.reload();
         ensureCurrentSession();
+        recoverMissingAgentReplies();
         if (commandStore != null) commandStore.reload();
         updateCommandHint();
         if (!voiceMode) renderChat(true);
@@ -319,8 +322,27 @@ public class MainActivity extends AppCompatActivity
         cancelAutoListen();
         cancelBargeIn();
         cancelContinuousTimeout();
-        if (listening || voiceTurn) {
-            cancelVoiceTurn();
+        // Leaving the screen should not throw away a request that is already
+        // being processed. Finish the current utterance and let its result be
+        // saved; the foreground agent run can still complete in background.
+        if (listening && speechInput != null) {
+            speechInput.stop();
+        }
+    }
+
+    private void recoverMissingAgentReplies() {
+        long cutoff = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L;
+        for (AgentRunStore.Run run : agentRunStore.list()) {
+            if (run.isSubagent() || !AgentRunStore.STATUS_DONE.equals(run.status)) continue;
+            if (run.updatedAt < cutoff) continue;
+            if (run.sessionId == null || run.sessionId.isEmpty()) continue;
+            if (run.lastText == null || run.lastText.trim().isEmpty()) continue;
+            if (chatStore.get(run.sessionId) == null) continue;
+            if (chatStore.hasAssistantForRun(run.sessionId, run.id)) continue;
+            if (chatStore.hasAssistantNear(run.sessionId,
+                    run.lastText.trim(), run.updatedAt)) continue;
+            chatStore.insertMessage(run.sessionId, "assistant",
+                    run.lastText.trim(), run.id, run.updatedAt);
         }
     }
 
@@ -1012,11 +1034,20 @@ public class MainActivity extends AppCompatActivity
             cancelAutoListen();
             cancelBargeIn();
             cancelContinuousTimeout();
-            if (listening || voiceTurn) cancelVoiceTurn();
+            // Switching to text must not cancel an answer that is already
+            // being generated. Only finish an utterance that is still being
+            // recorded; its result will be processed in the text view.
+            if (listening && speechInput != null) {
+                speechInput.stop();
+                setStatus("Завершаю...");
+            }
+        } else {
+            cancelAutoListen();
         }
         voiceMode = voice;
         prefs.edit().putBoolean("voiceMode", voice).apply();
         applyModeUi();
+        if (voice) showLastExchangeSubtitles();
     }
 
     private void applyModeUi() {
@@ -1037,7 +1068,15 @@ public class MainActivity extends AppCompatActivity
         }
         if (voiceMode) {
             hideKeyboard();
-            setOrbIdle();
+            if (busy) {
+                setOrb(VoiceOrbView.State.THINKING, "Обрабатываю...");
+            } else if (listening) {
+                setOrb(VoiceOrbView.State.LISTENING, "Слушаю...");
+            } else if (tts != null && tts.isSpeaking()) {
+                setOrb(VoiceOrbView.State.SPEAKING, "Отвечаю...");
+            } else {
+                setOrbIdle();
+            }
             if (prefs.getBoolean("continuousVoice", false)) {
                 scheduleAutoListen();
             }
@@ -1509,6 +1548,7 @@ public class MainActivity extends AppCompatActivity
             clearLiveBubble();
             chatStore.reload();
             agentRunStore.reload();
+            recoverMissingAgentReplies();
             renderChat(true);
             if (result != null && result.cancelled) {
                 setStatus("Задача остановлена");
@@ -1516,6 +1556,12 @@ public class MainActivity extends AppCompatActivity
                 setStatus("Ошибка: " + error);
             } else {
                 setStatus("Готов");
+            }
+            if (voiceMode && result != null && !result.cancelled
+                    && (error == null || error.isEmpty())
+                    && result.text != null && !result.text.trim().isEmpty()) {
+                showLastExchangeSubtitles();
+                speakText(result.text);
             }
             releaseWakeLock();
         });
@@ -1943,6 +1989,10 @@ public class MainActivity extends AppCompatActivity
                     busy = false;
                     if (requestSession.equals(currentSessionId)) renderChat(true);
                     setStatus("Готов");
+                    if (voiceMode && result.text != null && !result.text.trim().isEmpty()) {
+                        showLastExchangeSubtitles();
+                        speakText(result.text);
+                    }
                     releaseWakeLock();
                 });
             } catch (Exception e) {
@@ -2714,6 +2764,30 @@ public class MainActivity extends AppCompatActivity
         subtitleCard.setVisibility(View.GONE);
         subtitleUser.setText("");
         subtitleAssistant.setText("");
+    }
+
+    private void showLastExchangeSubtitles() {
+        if (busy || listening || voiceTurn) return;
+        if (tts != null && tts.isSpeaking()) return;
+        ChatStore.Session session = currentSession();
+        if (session == null || session.messages.isEmpty()) return;
+        String assistant = "";
+        String user = "";
+        for (int i = session.messages.size() - 1; i >= 0; i--) {
+            ChatStore.Message message = session.messages.get(i);
+            if (assistant.isEmpty()) {
+                if ("assistant".equals(message.role) && message.content != null
+                        && !message.content.trim().isEmpty()) {
+                    assistant = message.content.trim();
+                }
+                continue;
+            }
+            if ("user".equals(message.role) && message.content != null) {
+                user = message.content.trim();
+                break;
+            }
+        }
+        if (!assistant.isEmpty()) showSubtitles(user, assistant);
     }
 
     private void setOrb(VoiceOrbView.State state, String hint) {

@@ -128,6 +128,10 @@ public class AgentRunStore {
         return null;
     }
 
+    public synchronized List<Run> list() {
+        return new ArrayList<>(runs);
+    }
+
     public synchronized Run latestForSession(String sessionId) {
         Run latest = null;
         for (Run run : runs) {

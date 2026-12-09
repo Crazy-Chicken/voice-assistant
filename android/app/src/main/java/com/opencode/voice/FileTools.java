@@ -21,12 +21,15 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 import java.util.UUID;
 
 /**
@@ -45,7 +48,23 @@ public final class FileTools {
         public String mime;
         public long size;
         public long dateAdded;
+        public long dateModified;
+        public long durationMs;
+        public int width;
+        public int height;
+        public String folder = "";
         public String source;
+    }
+
+    public static class SearchFilter {
+        public String query = "";
+        public String kind = "any";
+        public String folder = "";
+        public String from = "";
+        public String to = "";
+        public String dateField = "added";
+        public String sort = "newest";
+        public int limit = 10;
     }
 
     public static class WriteInfo {
@@ -120,164 +139,336 @@ public final class FileTools {
                 .edit().putString(KEY_ROOTS, array.toString()).apply();
     }
 
-    public static List<FoundFile> search(Context context, String query, int limit) {
-        return search(context, query, limit, "name");
-    }
-
-    public static List<FoundFile> search(Context context, String query, int limit, String sort) {
-        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-        int max = Math.max(1, Math.min(20, limit));
-        int fetch = Math.max(max * 5, max);
-        String mode = sort == null ? "" : sort.trim().toLowerCase(Locale.ROOT);
-        if (!"newest".equals(mode) && !"oldest".equals(mode)) mode = "name";
+    public static List<FoundFile> search(Context context, SearchFilter filter) {
+        SearchFilter f = filter == null ? new SearchFilter() : filter;
+        String kind = normalizeKind(f.kind);
+        String sort = normalizeSort(f.sort);
+        int max = Math.max(1, Math.min(50, f.limit));
+        int fetch = Math.max(max * 2, max);
+        long fromMs = parseDate(f.from, false);
+        long toMs = parseDate(f.to, true);
+        String needle = f.query == null ? "" : f.query.trim();
+        String folder = normalizeFolder(f.folder);
         List<FoundFile> result = new ArrayList<>();
         LinkedHashMap<String, Boolean> seen = new LinkedHashMap<>();
-        searchMediaStore(context, needle, fetch, result, seen, mode);
+        queryMediaStore(context, f, kind, needle, folder, fromMs, toMs,
+                sort, max, result, seen);
         for (String root : roots(context)) {
             if (result.size() >= fetch) break;
-            searchTree(context, Uri.parse(root), needle, fetch, result, seen);
+            searchTreeFiltered(context, Uri.parse(root), f, kind, needle, folder,
+                    fromMs, toMs, sort, max, result, seen);
         }
-        if ("newest".equals(mode)) {
-            result.sort((left, right) -> Long.compare(right.dateAdded, left.dateAdded));
-        } else if ("oldest".equals(mode)) {
-            result.sort((left, right) -> Long.compare(left.dateAdded, right.dateAdded));
-        } else {
-            result.sort((left, right) -> String.CASE_INSENSITIVE_ORDER
-                    .compare(left.name == null ? "" : left.name,
-                            right.name == null ? "" : right.name));
-        }
+        sortResults(result, sort, "modified".equalsIgnoreCase(f.dateField));
         if (result.size() > max) {
             return new ArrayList<>(result.subList(0, max));
         }
         return result;
     }
 
-    /**
-     * Returns recent images sorted by MediaStore DATE_ADDED. If
-     * screenshotsOnly is true, the query first looks for screenshot names or
-     * the Screenshots relative path.
-     */
-    public static List<FoundFile> latestImages(Context context, boolean screenshotsOnly,
-                                               int limit) {
-        int max = Math.max(1, Math.min(10, limit));
-        List<FoundFile> result = queryImages(context, screenshotsOnly, max);
-        if (result.isEmpty() && screenshotsOnly) {
-            result = queryImages(context, false, max);
+    private static void queryMediaStore(Context context, SearchFilter filter,
+                                        String kind, String needle, String folder,
+                                        long fromMs, long toMs, String sort,
+                                        int fetch, List<FoundFile> result,
+                                        LinkedHashMap<String, Boolean> seen) {
+        boolean video = "video".equals(kind) || "screen_recording".equals(kind);
+        boolean image = "image".equals(kind) || "screenshot".equals(kind);
+        boolean audio = "audio".equals(kind);
+        Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                : image ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                : audio ? MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                : MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
+        List<String> projection = new ArrayList<>();
+        projection.add(MediaStore.MediaColumns._ID);
+        projection.add(MediaStore.MediaColumns.DISPLAY_NAME);
+        projection.add(MediaStore.MediaColumns.MIME_TYPE);
+        projection.add(MediaStore.MediaColumns.SIZE);
+        projection.add(MediaStore.MediaColumns.DATE_ADDED);
+        projection.add(MediaStore.MediaColumns.DATE_MODIFIED);
+        projection.add(MediaStore.MediaColumns.RELATIVE_PATH);
+        if (video) {
+            projection.add(MediaStore.Video.VideoColumns.DURATION);
+            projection.add(MediaStore.Video.VideoColumns.WIDTH);
+            projection.add(MediaStore.Video.VideoColumns.HEIGHT);
+        } else if (image) {
+            projection.add(MediaStore.Images.ImageColumns.WIDTH);
+            projection.add(MediaStore.Images.ImageColumns.HEIGHT);
+        } else if (audio) {
+            projection.add(MediaStore.Audio.AudioColumns.DURATION);
         }
-        return result;
-    }
 
-    private static List<FoundFile> queryImages(Context context, boolean screenshotsOnly,
-                                               int max) {
-        List<FoundFile> result = new ArrayList<>();
-        Uri collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        String[] projection = {
-                MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DISPLAY_NAME,
-                MediaStore.Images.Media.MIME_TYPE,
-                MediaStore.Images.Media.SIZE,
-                MediaStore.Images.Media.DATE_ADDED,
-                MediaStore.Images.Media.RELATIVE_PATH
-        };
-        String selection = null;
-        String[] args = null;
-        if (screenshotsOnly) {
-            selection = "(" + MediaStore.Images.Media.DISPLAY_NAME + " LIKE ? OR "
-                    + MediaStore.Images.Media.DISPLAY_NAME + " LIKE ? OR "
-                    + MediaStore.Images.Media.RELATIVE_PATH + " LIKE ?)";
-            args = new String[]{"%Screenshot%", "%screen%", "%Screenshot%"};
+        String needleLower = needle.toLowerCase(Locale.ROOT);
+        boolean unicodeQuery = !needle.isEmpty() && !isAscii(needle);
+        List<String> parts = new ArrayList<>();
+        List<String> args = new ArrayList<>();
+        parts.add(MediaStore.MediaColumns.IS_PENDING + "=0");
+        if (!needle.isEmpty() && !unicodeQuery) {
+            parts.add(MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? ESCAPE '\\'");
+            args.add("%" + escapeLike(needle) + "%");
         }
-        try (Cursor cursor = context.getContentResolver().query(
-                collection, projection, selection, args,
-                MediaStore.Images.Media.DATE_ADDED + " DESC")) {
-            if (cursor == null) return result;
-            int idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID);
-            int nameColumn = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME);
-            int mimeColumn = cursor.getColumnIndex(MediaStore.Images.Media.MIME_TYPE);
-            int sizeColumn = cursor.getColumnIndex(MediaStore.Images.Media.SIZE);
-            int dateColumn = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED);
-            while (cursor.moveToNext() && result.size() < max) {
-                FoundFile file = new FoundFile();
-                long id = cursor.getLong(idColumn);
-                String name = nameColumn >= 0 ? cursor.getString(nameColumn) : "image";
-                file.uri = ContentUris.withAppendedId(collection, id).toString();
-                file.name = name == null || name.isEmpty() ? "image" : name;
-                file.mime = mimeColumn >= 0 && !cursor.isNull(mimeColumn)
-                        ? cursor.getString(mimeColumn) : "image/*";
-                file.size = sizeColumn >= 0 ? cursor.getLong(sizeColumn) : 0;
-                file.dateAdded = dateColumn >= 0 ? cursor.getLong(dateColumn) : 0;
-                file.source = screenshotsOnly ? "Скриншот" : "Изображение";
-                result.add(file);
-            }
-        } catch (Exception ignored) {
-            // permission missing or provider unavailable
+        if (!folder.isEmpty()) {
+            String escaped = escapeLike(folder);
+            parts.add("(" + MediaStore.MediaColumns.RELATIVE_PATH + " = ? OR "
+                    + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\' OR "
+                    + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\' OR "
+                    + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\')");
+            args.add(folder);
+            args.add("%/" + escaped + "/%");
+            args.add(escaped + "/%");
+            args.add("%/" + escaped);
         }
-        return result;
-    }
-
-    private static void searchMediaStore(Context context, String needle, int max,
-                                         List<FoundFile> result,
-                                         LinkedHashMap<String, Boolean> seen,
-                                         String sortMode) {
-        Uri collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL);
-        String[] projection = {
-                MediaStore.Files.FileColumns._ID,
-                MediaStore.Files.FileColumns.DISPLAY_NAME,
-                MediaStore.Files.FileColumns.MIME_TYPE,
-                MediaStore.Files.FileColumns.SIZE,
-                MediaStore.Files.FileColumns.DATE_ADDED
-        };
-        String selection = MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE ?";
-        String[] args = {"%" + needle + "%"};
+        if (fromMs >= 0) {
+            parts.add(dateColumn(filter) + " >= ?");
+            args.add(String.valueOf(fromMs / 1000L));
+        }
+        if (toMs >= 0) {
+            parts.add(dateColumn(filter) + " < ?");
+            args.add(String.valueOf(toMs / 1000L));
+        }
+        String kindSelection = kindSelection(kind);
+        if (!kindSelection.isEmpty()) {
+            parts.add(kindSelection);
+            for (String value : kindArgs(kind)) args.add(value);
+        }
+        String selection = String.join(" AND ", parts);
         String order;
-        if ("newest".equals(sortMode)) {
-            order = MediaStore.Files.FileColumns.DATE_ADDED + " DESC";
-        } else if ("oldest".equals(sortMode)) {
-            order = MediaStore.Files.FileColumns.DATE_ADDED + " ASC";
+        if ("oldest".equals(sort)) {
+            order = dateColumn(filter) + " ASC";
+        } else if ("name".equals(sort)) {
+            order = MediaStore.MediaColumns.DISPLAY_NAME + " ASC";
+        } else if ("size_desc".equals(sort)) {
+            order = MediaStore.MediaColumns.SIZE + " DESC";
+        } else if ("size_asc".equals(sort)) {
+            order = MediaStore.MediaColumns.SIZE + " ASC";
         } else {
-            order = MediaStore.Files.FileColumns.DISPLAY_NAME + " ASC";
+            order = dateColumn(filter) + " DESC";
         }
-        try (Cursor cursor = context.getContentResolver().query(
-                collection, projection, selection, args, order)) {
+        try (Cursor cursor = context.getContentResolver().query(collection,
+                projection.toArray(new String[0]), selection,
+                args.isEmpty() ? null : args.toArray(new String[0]),
+                order)) {
             if (cursor == null) return;
-            int idColumn = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID);
-            int nameColumn = cursor.getColumnIndexOrThrow(
-                    MediaStore.Files.FileColumns.DISPLAY_NAME);
-            int mimeColumn = cursor.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE);
-            int sizeColumn = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE);
-            int dateColumn = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_ADDED);
-            while (cursor.moveToNext() && result.size() < max) {
-                long id = cursor.getLong(idColumn);
-                String name = cursor.getString(nameColumn);
+            int idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID);
+            int nameColumn = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+            int mimeColumn = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+            int sizeColumn = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE);
+            int addedColumn = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED);
+            int modifiedColumn = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int pathColumn = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
+            int durationColumn = -1;
+            if (video) {
+                durationColumn = cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION);
+            } else if (audio) {
+                durationColumn = cursor.getColumnIndex(MediaStore.Audio.AudioColumns.DURATION);
+            }
+            int widthColumn = -1;
+            if (video) {
+                widthColumn = cursor.getColumnIndex(MediaStore.Video.VideoColumns.WIDTH);
+            } else if (image) {
+                widthColumn = cursor.getColumnIndex(MediaStore.Images.ImageColumns.WIDTH);
+            }
+            int heightColumn = -1;
+            if (video) {
+                heightColumn = cursor.getColumnIndex(MediaStore.Video.VideoColumns.HEIGHT);
+            } else if (image) {
+                heightColumn = cursor.getColumnIndex(MediaStore.Images.ImageColumns.HEIGHT);
+            }
+            while (cursor.moveToNext()) {
+                String name = nameColumn >= 0 ? cursor.getString(nameColumn) : "";
                 if (name == null || name.isEmpty()) continue;
-                Uri uri = ContentUris.withAppendedId(collection, id);
-                String key = uri.toString();
+                if (unicodeQuery && !name.toLowerCase(Locale.ROOT).contains(needleLower)) {
+                    continue;
+                }
+                long id = cursor.getLong(idColumn);
+                long size = sizeColumn >= 0 ? cursor.getLong(sizeColumn) : 0;
+                String key = name.toLowerCase(Locale.ROOT) + "|" + size;
                 if (seen.containsKey(key)) continue;
                 seen.put(key, true);
                 FoundFile file = new FoundFile();
-                file.uri = key;
+                file.uri = ContentUris.withAppendedId(collection, id).toString();
                 file.name = name;
                 file.mime = mimeColumn >= 0 && !cursor.isNull(mimeColumn)
                         ? cursor.getString(mimeColumn) : "application/octet-stream";
-                file.size = sizeColumn >= 0 ? cursor.getLong(sizeColumn) : 0;
-                file.dateAdded = dateColumn >= 0 ? cursor.getLong(dateColumn) : 0;
+                file.size = size;
+                file.dateAdded = addedColumn >= 0 ? cursor.getLong(addedColumn) * 1000L : 0;
+                file.dateModified = modifiedColumn >= 0
+                        ? cursor.getLong(modifiedColumn) * 1000L : 0;
+                String path = pathColumn >= 0 && !cursor.isNull(pathColumn)
+                        ? cursor.getString(pathColumn) : "";
+                file.folder = path == null ? "" : path.replaceAll("/+$", "");
+                if (durationColumn >= 0) file.durationMs = cursor.getLong(durationColumn);
+                if (widthColumn >= 0) file.width = cursor.getInt(widthColumn);
+                if (heightColumn >= 0) file.height = cursor.getInt(heightColumn);
                 file.source = "Медиатека";
                 result.add(file);
+                if (result.size() >= fetch) break;
             }
         } catch (Exception ignored) {
-            // MediaStore may not expose non-media files on newer Android.
+            // provider unavailable or permission missing
         }
     }
 
-    private static void searchTree(Context context, Uri rootUri, String needle, int max,
-                                   List<FoundFile> result, LinkedHashMap<String, Boolean> seen) {
+    private static String dateColumn(SearchFilter filter) {
+        return "modified".equalsIgnoreCase(filter.dateField)
+                ? MediaStore.MediaColumns.DATE_MODIFIED
+                : MediaStore.MediaColumns.DATE_ADDED;
+    }
+
+    private static String normalizeKind(String value) {
+        String kind = value == null ? "" : value.trim().toLowerCase(Locale.ROOT)
+                .replace(' ', '_').replace('-', '_');
+        switch (kind) {
+            case "image":
+            case "photo":
+            case "picture":
+                return "image";
+            case "video":
+                return "video";
+            case "audio":
+            case "music":
+                return "audio";
+            case "document":
+            case "doc":
+            case "pdf":
+                return "document";
+            case "text":
+                return "text";
+            case "archive":
+            case "zip":
+                return "archive";
+            case "apk":
+                return "apk";
+            case "screenshot":
+            case "screenshots":
+                return "screenshot";
+            case "screen_recording":
+            case "screenrecordings":
+                return "screen_recording";
+            default:
+                return "any";
+        }
+    }
+
+    private static String normalizeSort(String value) {
+        String sort = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        switch (sort) {
+            case "oldest":
+            case "name":
+            case "size_desc":
+            case "size_asc":
+                return sort;
+            default:
+                return "newest";
+        }
+    }
+
+    private static String kindSelection(String kind) {
+        switch (kind) {
+            case "screenshot":
+                return "(" + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'image/%' AND ("
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?))";
+            case "screen_recording":
+                return "(" + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'video/%' AND ("
+                        + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR "
+                        + MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?))";
+            case "document":
+                return "(" + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'text/%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'application/pdf%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'application/msword%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'application/vnd.openxmlformats%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'application/vnd.ms-%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'application/rtf%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'text/csv%')";
+            case "text":
+                return "(" + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'text/%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'application/json%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE 'application/xml%')";
+            case "archive":
+                return "(" + MediaStore.MediaColumns.MIME_TYPE + " LIKE '%zip%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE '%rar%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE '%7z%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE '%tar%' OR "
+                        + MediaStore.MediaColumns.MIME_TYPE + " LIKE '%gzip%')";
+            case "apk":
+                return MediaStore.MediaColumns.MIME_TYPE
+                        + "='application/vnd.android.package-archive'";
+            default:
+                return "";
+        }
+    }
+
+    private static List<String> kindArgs(String kind) {
+        List<String> args = new ArrayList<>();
+        if ("screenshot".equals(kind)) {
+            args.add("%Screenshot%");
+            args.add("%Скриншот%");
+            args.add("%Screenshots%");
+        } else if ("screen_recording".equals(kind)) {
+            args.add("%Screen recordings%");
+            args.add("%Screen_Recording%");
+            args.add("%Screen Recorder%");
+            args.add("%Screenrecorder%");
+            args.add("%Screen Capture%");
+            args.add("%Screen_record%");
+            args.add("%Screen_Touch_Recording%");
+            args.add("%Запись экрана%");
+        }
+        return args;
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static boolean isAscii(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) > 0x7F) return false;
+        }
+        return true;
+    }
+
+    private static long parseDate(String value, boolean endOfDay) {
+        if (value == null || value.trim().isEmpty()) return -1;
+        String text = value.trim().replace('T', ' ');
+        if (text.endsWith("Z")) text = text.substring(0, text.length() - 1);
+        String[] patterns = {"yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd"};
+        for (String pattern : patterns) {
+            try {
+                SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.US);
+                format.setLenient(false);
+                format.setTimeZone(TimeZone.getDefault());
+                Date date = format.parse(text);
+                if (date == null) continue;
+                long ms = date.getTime();
+                if (endOfDay && pattern.equals("yyyy-MM-dd")) ms += 24L * 60L * 60L * 1000L;
+                return ms;
+            } catch (Exception ignored) {
+                // try next format
+            }
+        }
+        return -1;
+    }
+
+    private static void searchTreeFiltered(Context context, Uri rootUri,
+                                           SearchFilter filter, String kind,
+                                           String needle, String folder,
+                                           long fromMs, long toMs, String sort,
+                                           int fetch, List<FoundFile> result,
+                                           LinkedHashMap<String, Boolean> seen) {
         try {
             DocumentFile root = DocumentFile.fromTreeUri(context, rootUri);
             if (root == null || !root.isDirectory()) return;
             ArrayDeque<DocumentFile> queue = new ArrayDeque<>();
             queue.add(root);
             int visited = 0;
-            while (!queue.isEmpty() && result.size() < max && visited < 5000) {
+            while (!queue.isEmpty() && result.size() < fetch && visited < 5000) {
                 DocumentFile file = queue.removeFirst();
                 visited++;
                 if (file.isDirectory()) {
@@ -290,25 +481,154 @@ public final class FileTools {
                     continue;
                 }
                 String name = file.getName();
-                if (name == null || !name.toLowerCase(Locale.ROOT).contains(needle)) continue;
-                String uri = file.getUri().toString();
-                if (seen.containsKey(uri)) continue;
-                seen.put(uri, true);
-                FoundFile found = new FoundFile();
-                found.uri = uri;
-                found.name = name;
-                found.mime = file.getType();
-                if (found.mime == null || found.mime.isEmpty()) {
-                    found.mime = "application/octet-stream";
+                if (name == null || name.isEmpty()) continue;
+                String lowerName = name.toLowerCase(Locale.ROOT);
+                if (!needle.isEmpty() && !lowerName.contains(needle.toLowerCase(Locale.ROOT))) {
+                    continue;
                 }
-                found.size = file.length();
-                found.dateAdded = file.lastModified();
+                String mime = file.getType();
+                if (mime == null || mime.isEmpty()) mime = guessMime(name);
+                String decodedPath = Uri.decode(file.getUri().toString());
+                String lowerPath = decodedPath.toLowerCase(Locale.ROOT);
+                if (!folder.isEmpty() && !folderMatchesPath(folder, decodedPath)) {
+                    continue;
+                }
+                if (!kindMatches(kind, lowerName, lowerPath, mime)) continue;
+                long modified = file.lastModified();
+                long date = "modified".equalsIgnoreCase(filter.dateField)
+                        ? modified : modified;
+                // DocumentFile has no separate created date. Use lastModified
+                // for both date filters; if the provider returns 0, the file
+                // cannot be matched by a date filter.
+                if (fromMs >= 0 && (date <= 0 || date < fromMs)) continue;
+                if (toMs >= 0 && (date <= 0 || date >= toMs)) continue;
+                long size = file.length();
+                String key = lowerName + "|" + size;
+                if (seen.containsKey(key)) continue;
+                seen.put(key, true);
+                FoundFile found = new FoundFile();
+                found.uri = file.getUri().toString();
+                found.name = name;
+                found.mime = mime;
+                found.size = size;
+                found.dateAdded = modified;
+                found.dateModified = modified;
+                found.folder = relativeFolder(decodedPath);
                 found.source = "Папка доступа";
                 result.add(found);
             }
         } catch (Exception ignored) {
             // revoked or unavailable tree
         }
+    }
+
+    private static boolean kindMatches(String kind, String lowerName, String lowerPath,
+                                       String mime) {
+        String type = mime == null ? "" : mime.toLowerCase(Locale.ROOT);
+        switch (kind) {
+            case "video":
+                return type.startsWith("video/");
+            case "audio":
+                return type.startsWith("audio/");
+            case "image":
+                return type.startsWith("image/");
+            case "screenshot":
+                return type.startsWith("image/")
+                        && (lowerName.contains("screenshot")
+                        || lowerName.contains("скриншот")
+                        || lowerName.contains("screen_shot")
+                        || lowerPath.contains("screenshots")
+                        || lowerPath.contains("скриншот"));
+            case "screen_recording":
+                return type.startsWith("video/")
+                        && isScreenRecordingName(lowerName, lowerPath);
+            case "text":
+                return type.startsWith("text/") || type.contains("json")
+                        || type.contains("xml");
+            case "document":
+                return type.startsWith("text/") || type.contains("pdf")
+                        || type.contains("word") || type.contains("document")
+                        || type.contains("sheet") || type.contains("presentation")
+                        || type.contains("rtf") || type.contains("csv");
+            case "archive":
+                return type.contains("zip") || type.contains("rar")
+                        || type.contains("7z") || type.contains("tar")
+                        || type.contains("gzip");
+            case "apk":
+                return type.contains("android.package-archive")
+                        || lowerName.endsWith(".apk");
+            default:
+                return true;
+        }
+    }
+
+    private static String normalizeFolder(String value) {
+        String folder = value == null ? "" : value.trim().replace('\\', '/');
+        folder = folder.replaceAll("/+", "/");
+        if (folder.startsWith("/")) folder = folder.substring(1);
+        while (folder.endsWith("/") && folder.length() > 1) {
+            folder = folder.substring(0, folder.length() - 1);
+        }
+        return folder;
+    }
+
+    private static boolean folderMatchesPath(String folder, String decodedPath) {
+        String target = folder.toLowerCase(Locale.ROOT);
+        String path = decodedPath == null ? "" : decodedPath.toLowerCase(Locale.ROOT);
+        return path.contains("/" + target + "/")
+                || path.endsWith("/" + target)
+                || path.contains(":" + target + "/")
+                || path.contains(target + "/");
+    }
+
+    private static String relativeFolder(String decodedUri) {
+        if (decodedUri == null || decodedUri.isEmpty()) return "";
+        String marker = "/document/";
+        int index = decodedUri.lastIndexOf(marker);
+        if (index >= 0) {
+            String rest = decodedUri.substring(index + marker.length());
+            int slash = rest.lastIndexOf('/');
+            if (slash > 0) rest = rest.substring(0, slash);
+            int colon = rest.indexOf(':');
+            if (colon >= 0) rest = rest.substring(colon + 1);
+            return rest;
+        }
+        int slash = decodedUri.lastIndexOf('/');
+        return slash > 0 ? decodedUri.substring(0, slash) : "";
+    }
+
+    private static boolean isScreenRecordingName(String lowerName, String lowerPath) {
+        String[] patterns = {
+                "screen_recording", "screen recording", "screen_recorder",
+                "screenrecorder", "screen capture", "screen_record",
+                "screen_touch_recording", "запись экрана", "screen records"
+        };
+        for (String pattern : patterns) {
+            if (lowerName.contains(pattern) || lowerPath.contains(pattern)) return true;
+        }
+        return false;
+    }
+
+    private static void sortResults(List<FoundFile> result, String sort,
+                                    boolean modified) {
+        if ("oldest".equals(sort)) {
+            result.sort((a, b) -> Long.compare(dateOf(a, modified), dateOf(b, modified)));
+        } else if ("name".equals(sort)) {
+            result.sort((a, b) -> String.CASE_INSENSITIVE_ORDER
+                    .compare(a.name == null ? "" : a.name,
+                            b.name == null ? "" : b.name));
+        } else if ("size_desc".equals(sort)) {
+            result.sort((a, b) -> Long.compare(b.size, a.size));
+        } else if ("size_asc".equals(sort)) {
+            result.sort((a, b) -> Long.compare(a.size, b.size));
+        } else {
+            result.sort((a, b) -> Long.compare(dateOf(b, modified), dateOf(a, modified)));
+        }
+    }
+
+    private static long dateOf(FoundFile file, boolean modified) {
+        long value = modified ? file.dateModified : file.dateAdded;
+        return value > 0 ? value : file.dateModified;
     }
 
     public static String readText(Context context, String uriString) {

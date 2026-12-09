@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
@@ -92,15 +93,60 @@ public final class DeviceTools {
 
     public static String setTimer(Context context, int seconds, String message) {
         int value = Math.max(1, Math.min(24 * 60 * 60, seconds));
-        Intent intent = new Intent(AlarmClock.ACTION_SET_TIMER)
+        String text = message == null ? "" : message.trim();
+        Intent base = new Intent(AlarmClock.ACTION_SET_TIMER)
                 .putExtra(AlarmClock.EXTRA_LENGTH, value)
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (message != null && !message.trim().isEmpty()) {
-            intent.putExtra(AlarmClock.EXTRA_MESSAGE, message.trim());
+        if (!text.isEmpty()) {
+            base.putExtra(AlarmClock.EXTRA_MESSAGE, text);
         }
-        context.startActivity(intent);
-        return "Таймер установлен на " + value + " секунд";
+
+        // Samsung Clock handles SET_TIMER only through its CTS activity with
+        // the VOICE category; the generic intent opens a resolver instead of
+        // starting a timer.
+        if (startTimerActivity(context, base,
+                "com.sec.android.app.clockpackage",
+                "com.sec.android.app.clockpackage.timer.ui.activity.TimerCTSHandleActivity",
+                "android.intent.category.VOICE")) {
+            return "Таймер установлен на " + value + " секунд в приложении Часы";
+        }
+        if (startTimerActivity(context, base,
+                "com.google.android.deskclock",
+                "com.android.deskclock.HandleSetApiCalls", null)) {
+            return "Таймер установлен на " + value + " секунд в приложении Часы";
+        }
+        ResolveInfo resolved = context.getPackageManager()
+                .resolveActivity(new Intent(base), 0);
+        if (resolved != null && resolved.activityInfo != null
+                && !"android".equals(resolved.activityInfo.packageName)) {
+            try {
+                context.startActivity(base);
+                return "Таймер установлен на " + value + " секунд";
+            } catch (Exception ignored) {
+                // fall through to the notification fallback
+            }
+        }
+        String fallback = setReminder(context,
+                "Таймер", text.isEmpty() ? "Таймер на " + value + " секунд" : text,
+                value, 0, "");
+        return "Системный таймер недоступен. " + fallback;
+    }
+
+    private static boolean startTimerActivity(Context context, Intent base,
+                                              String packageName, String className,
+                                              String category) {
+        try {
+            Intent intent = new Intent(base);
+            intent.setComponent(new ComponentName(packageName, className));
+            if (category != null && !category.isEmpty()) {
+                intent.addCategory(category);
+            }
+            context.startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     public static String shareText(Context context, String text) {

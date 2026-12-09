@@ -44,7 +44,6 @@ public final class PermissionManager {
             "get_current_location",
             "device_file_search",
             "device_file_read",
-            "device_latest_screenshot",
             "device_file_roots",
             "device_file_backups",
             "device_video_analyze",
@@ -203,7 +202,7 @@ public final class PermissionManager {
 
     private static boolean grantBelongsToServer(String key, String serverId, String customPrefix) {
         if ("builtin_files".equals(serverId)) {
-            return key.startsWith("device_file_") || "device_latest_screenshot".equals(key);
+            return key.startsWith("device_file_");
         }
         if ("builtin_music".equals(serverId)) return "device_music_control".equals(key);
         if ("builtin_location".equals(serverId)) return "get_current_location".equals(key);
@@ -431,7 +430,6 @@ public final class PermissionManager {
             case "get_current_location": return "Геолокация";
             case "device_file_search": return "Поиск файлов";
             case "device_file_read": return "Чтение файла";
-            case "device_latest_screenshot": return "Последний скриншот";
             case "device_video_analyze": return "Анализ видео";
             case "device_video_frames": return "Дополнительные кадры видео";
             case "device_file_send_to_chat": return "Отправить файл в чат";
