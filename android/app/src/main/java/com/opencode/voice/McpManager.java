@@ -27,6 +27,9 @@ public class McpManager {
     public static final String TYPE_SEARCH = "builtin_search";
     public static final String TYPE_CURRENCY = "builtin_currency";
     public static final String TYPE_LOCATION = "builtin_location";
+    public static final String TYPE_FILES = "builtin_files";
+    public static final String TYPE_MUSIC = "builtin_music";
+    public static final String TYPE_ACTIONS = "builtin_actions";
     public static final String TYPE_HTTP = "http";
 
     private static final String PREFS = "opencode_voice_mcp";
@@ -43,7 +46,14 @@ public class McpManager {
 
         public boolean isBuiltin() {
             return TYPE_WEATHER.equals(type) || TYPE_SEARCH.equals(type)
-                    || TYPE_CURRENCY.equals(type) || TYPE_LOCATION.equals(type);
+                    || TYPE_CURRENCY.equals(type) || TYPE_LOCATION.equals(type)
+                    || TYPE_FILES.equals(type) || TYPE_MUSIC.equals(type)
+                    || TYPE_ACTIONS.equals(type);
+        }
+
+        public boolean isTool() {
+            return TYPE_LOCATION.equals(type) || TYPE_FILES.equals(type)
+                    || TYPE_MUSIC.equals(type) || TYPE_ACTIONS.equals(type);
         }
 
         public JSONObject toJson() {
@@ -93,6 +103,8 @@ public class McpManager {
     private final Map<String, ToolRef> toolRefs = new LinkedHashMap<>();
     private final Map<String, List<RemoteTool>> remoteCache = new LinkedHashMap<>();
     private final Map<String, String> sessionIds = new LinkedHashMap<>();
+    private final List<ChatAttachment> attachments = new ArrayList<>();
+    private final List<VisionAttachment> visionImages = new ArrayList<>();
     private int requestId = 1;
 
     public McpManager(Context context) {
@@ -116,6 +128,18 @@ public class McpManager {
         int count = 0;
         for (Server server : servers) if (server.enabled) count++;
         return count;
+    }
+
+    public synchronized List<ChatAttachment> takeAttachments() {
+        List<ChatAttachment> copy = new ArrayList<>(attachments);
+        attachments.clear();
+        return copy;
+    }
+
+    public synchronized List<VisionAttachment> takeVisionImages() {
+        List<VisionAttachment> copy = new ArrayList<>(visionImages);
+        visionImages.clear();
+        return copy;
     }
 
     public synchronized void add(Server server) {
@@ -159,7 +183,7 @@ public class McpManager {
             try {
                 if (TYPE_WEATHER.equals(server.type)) {
                     addTool(tools, server, "weather_get",
-                            "Узнать текущую погоду и прогноз по городу. Если город не указан, используется текущее местоположение (нужен включённый сервер «Геоданные»).",
+                            "Узнать текущую погоду и прогноз по городу. Если город не указан, используется текущее местоположение (нужен включённый инструмент «Геолокация»).",
                             schema("city", "string", "Город, например Москва; можно не указывать для текущего местоположения", false,
                                     "days", "integer", "Сколько дней прогноза, 1–7", false));
                     toolRefs.put("weather_get", ref(server, "weather_get", TYPE_WEATHER));
@@ -168,6 +192,169 @@ public class McpManager {
                             "Получить текущее местоположение: координаты, город и страну.",
                             schema());
                     toolRefs.put("get_current_location", ref(server, "get_current_location", TYPE_LOCATION));
+                } else if (TYPE_FILES.equals(server.type)) {
+                    addTool(tools, server, "device_file_search",
+                            "Найти файлы на телефоне по имени. Возвращает имя, размер, тип и URI файла. Для запроса «последний/самый свежий» передай sort=newest; для «самый старый» — sort=oldest; иначе используется сортировка по имени.",
+                            schema("query", "string", "Часть имени файла", true,
+                                    "limit", "integer", "Максимум результатов, 1–20", false,
+                                    "sort", "string", "name (по умолчанию), newest или oldest", false));
+                    toolRefs.put("device_file_search",
+                            ref(server, "device_file_search", TYPE_FILES));
+                    addTool(tools, server, "device_latest_screenshot",
+                            "Найти самый свежий скриншот и передать его изображение модели для описания.",
+                            schema());
+                    toolRefs.put("device_latest_screenshot",
+                            ref(server, "device_latest_screenshot", TYPE_FILES));
+                    addTool(tools, server, "device_video_analyze",
+                            "Проанализировать видео или запись экрана: адаптивно выбрать ключевые кадры по всему видео (равномерное покрытие + смены сцен) и распознать речь, если настроен STT провайдера. Используй этот инструмент для видео, а не device_file_read или device_file_send_to_chat.",
+                            schema("uri", "string", "URI видео из device_file_search", true,
+                                    "frames", "integer", "Максимум ключевых кадров, 3–24; по умолчанию 10", false));
+                    toolRefs.put("device_video_analyze",
+                            ref(server, "device_video_analyze", TYPE_FILES));
+                    addTool(tools, server, "device_video_frames",
+                            "Извлечь дополнительные кадры из видео в указанные моменты или из отрезка. Используй после device_video_analyze, если нужен детальный просмотр конкретных сцен.",
+                            schema("uri", "string", "URI видео", true,
+                                    "times", "string", "Моменты через запятую: секунды или mm:ss", false,
+                                    "start", "string", "Начало отрезка, секунды или mm:ss", false,
+                                    "end", "string", "Конец отрезка, секунды или mm:ss", false,
+                                    "count", "integer", "Сколько кадров из отрезка, 1–12", false));
+                    toolRefs.put("device_video_frames",
+                            ref(server, "device_video_frames", TYPE_FILES));
+                    addTool(tools, server, "device_file_read",
+                            "Прочитать текстовый файл с телефона по URI, полученному из поиска.",
+                            schema("uri", "string", "content:// URI файла", true));
+                    toolRefs.put("device_file_read",
+                            ref(server, "device_file_read", TYPE_FILES));
+                    addTool(tools, server, "device_file_send_to_chat",
+                            "Добавить найденный файл в текущий чат как вложение. Не анализирует содержимое; для видео используй device_video_analyze.",
+                            schema("uri", "string", "content:// URI файла", true));
+                    toolRefs.put("device_file_send_to_chat",
+                            ref(server, "device_file_send_to_chat", TYPE_FILES));
+                    addTool(tools, server, "device_file_roots",
+                            "Показать папки, к которым пользователь разрешил доступ для чтения и записи.",
+                            schema());
+                    toolRefs.put("device_file_roots",
+                            ref(server, "device_file_roots", TYPE_FILES));
+                    addTool(tools, server, "device_file_create",
+                            "Создать новый текстовый файл в разрешённой папке. Сначала вызови device_file_roots и передай folder_uri оттуда без изменений; не заменяй /tree/ на /document/ и не придумывай путь.",
+                            schema("folder_uri", "string", "URI папки строго из device_file_roots", true,
+                                    "name", "string", "Имя файла с расширением", true,
+                                    "content", "string", "Полное текстовое содержимое", true));
+                    toolRefs.put("device_file_create",
+                            ref(server, "device_file_create", TYPE_FILES));
+                    addTool(tools, server, "device_file_write",
+                            "Перезаписать существующий текстовый файл. Перед записью создаётся резервная копия; destructive-действие требует подтверждения.",
+                            schema("uri", "string", "URI существующего текстового файла", true,
+                                    "content", "string", "Новое полное содержимое", true));
+                    toolRefs.put("device_file_write",
+                            ref(server, "device_file_write", TYPE_FILES));
+                    addTool(tools, server, "device_file_delete",
+                            "Удалить файл. Сначала создаётся резервная копия; destructive-действие требует подтверждения.",
+                            schema("uri", "string", "URI файла", true));
+                    toolRefs.put("device_file_delete",
+                            ref(server, "device_file_delete", TYPE_FILES));
+                    addTool(tools, server, "device_file_copy",
+                            "Скопировать файл в разрешённую папку под новым именем. Целевая папка должна быть получена через device_file_roots.",
+                            schema("uri", "string", "URI исходного файла", true,
+                                    "folder_uri", "string", "URI целевой папки из device_file_roots", true,
+                                    "name", "string", "Новое имя; по умолчанию имя источника", false));
+                    toolRefs.put("device_file_copy",
+                            ref(server, "device_file_copy", TYPE_FILES));
+                    addTool(tools, server, "device_file_move",
+                            "Переместить файл в разрешённую папку: скопировать, затем удалить источник. Destructive-действие требует подтверждения.",
+                            schema("uri", "string", "URI исходного файла", true,
+                                    "folder_uri", "string", "URI целевой папки из device_file_roots", true,
+                                    "name", "string", "Новое имя; по умолчанию имя источника", false));
+                    toolRefs.put("device_file_move",
+                            ref(server, "device_file_move", TYPE_FILES));
+                    addTool(tools, server, "device_file_restore",
+                            "Восстановить файл из резервной копии приложения.",
+                            schema("backup_id", "string", "ID из device_file_backups", true));
+                    toolRefs.put("device_file_restore",
+                            ref(server, "device_file_restore", TYPE_FILES));
+                    addTool(tools, server, "device_file_backups",
+                            "Показать резервные копии, созданные перед изменением или удалением файлов.",
+                            schema());
+                    toolRefs.put("device_file_backups",
+                            ref(server, "device_file_backups", TYPE_FILES));
+                } else if (TYPE_MUSIC.equals(server.type)) {
+                    addTool(tools, server, "device_music_control",
+                            "Управлять музыкой на телефоне: громкость, play/pause, следующий/предыдущий трек, открыть поиск в Яндекс Музыке.",
+                            schema("action", "string",
+                                    "volume_up, volume_down, set_volume, play_pause, next, previous, stop, open_yandex_search",
+                                    true,
+                                    "percent", "integer", "Громкость 0–100 для set_volume", false,
+                                    "query", "string", "Поисковый запрос для open_yandex_search", false));
+                    toolRefs.put("device_music_control",
+                            ref(server, "device_music_control", TYPE_MUSIC));
+                } else if (TYPE_ACTIONS.equals(server.type)) {
+                    addTool(tools, server, "device_open_url",
+                            "Открыть ссылку http/https в браузере.",
+                            schema("url", "string", "URL", true));
+                    toolRefs.put("device_open_url",
+                            ref(server, "device_open_url", TYPE_ACTIONS));
+                    addTool(tools, server, "device_open_app",
+                            "Открыть установленное приложение по названию или package name.",
+                            schema("app", "string", "Название приложения, например YouTube", true));
+                    toolRefs.put("device_open_app",
+                            ref(server, "device_open_app", TYPE_ACTIONS));
+                    addTool(tools, server, "device_set_alarm",
+                            "Установить будильник на ближайшее указанное время.",
+                            schema("hour", "integer", "Час 0–23", true,
+                                    "minute", "integer", "Минута 0–59", true,
+                                    "message", "string", "Подпись будильника", false));
+                    toolRefs.put("device_set_alarm",
+                            ref(server, "device_set_alarm", TYPE_ACTIONS));
+                    addTool(tools, server, "device_set_timer",
+                            "Установить таймер на указанное число секунд.",
+                            schema("seconds", "integer", "Длительность в секундах", true,
+                                    "message", "string", "Подпись таймера", false));
+                    toolRefs.put("device_set_timer",
+                            ref(server, "device_set_timer", TYPE_ACTIONS));
+                    addTool(tools, server, "device_share_text",
+                            "Открыть системное окно «Поделиться» с текстом.",
+                            schema("text", "string", "Текст для отправки", true));
+                    toolRefs.put("device_share_text",
+                            ref(server, "device_share_text", TYPE_ACTIONS));
+                    addTool(tools, server, "device_notify",
+                            "Показать локальное уведомление на телефоне.",
+                            schema("title", "string", "Заголовок", false,
+                                    "text", "string", "Текст уведомления", true));
+                    toolRefs.put("device_notify",
+                            ref(server, "device_notify", TYPE_ACTIONS));
+                    addTool(tools, server, "device_battery_status",
+                            "Узнать уровень заряда и состояние батареи.",
+                            schema());
+                    toolRefs.put("device_battery_status",
+                            ref(server, "device_battery_status", TYPE_ACTIONS));
+                    addTool(tools, server, "device_network_status",
+                            "Узнать тип активной сети и наличие интернета.",
+                            schema());
+                    toolRefs.put("device_network_status",
+                            ref(server, "device_network_status", TYPE_ACTIONS));
+                    addTool(tools, server, "device_current_time",
+                            "Узнать текущую дату, время и часовой пояс.",
+                            schema());
+                    toolRefs.put("device_current_time",
+                            ref(server, "device_current_time", TYPE_ACTIONS));
+                    addTool(tools, server, "device_add_calendar_event",
+                            "Открыть окно создания события календаря с заполненными названием, временем и описанием. Пользователь подтверждает сохранение.",
+                            schema("title", "string", "Название события", true,
+                                    "start", "string", "Начало в формате yyyy-MM-dd HH:mm", true,
+                                    "duration_minutes", "integer", "Длительность в минутах", false,
+                                    "description", "string", "Описание", false,
+                                    "location", "string", "Место", false));
+                    toolRefs.put("device_add_calendar_event",
+                            ref(server, "device_add_calendar_event", TYPE_ACTIONS));
+                    addTool(tools, server, "device_set_reminder",
+                            "Поставить локальное напоминание с уведомлением. Укажи delay_seconds, delay_minutes или time в формате HH:mm.",
+                            schema("title", "string", "Заголовок напоминания", false,
+                                    "text", "string", "Текст напоминания", true,
+                                    "delay_seconds", "integer", "Через сколько секунд", false,
+                                    "delay_minutes", "integer", "Через сколько минут", false,
+                                    "time", "string", "Время HH:mm (ближайшее будущее)", false));
+                    toolRefs.put("device_set_reminder",
+                            ref(server, "device_set_reminder", TYPE_ACTIONS));
                 } else if (TYPE_SEARCH.equals(server.type)) {
                     addTool(tools, server, "web_search",
                             "Найти информацию в интернете и вернуть ссылки с описанием.",
@@ -206,10 +393,20 @@ public class McpManager {
             if (TYPE_SEARCH.equals(ref.builtin)) return webSearch(arguments);
             if (TYPE_CURRENCY.equals(ref.builtin)) return currency(arguments);
             if (TYPE_LOCATION.equals(ref.builtin)) return currentLocation();
+            if (TYPE_FILES.equals(ref.builtin)) return files(ref, arguments);
+            if (TYPE_MUSIC.equals(ref.builtin)) return music(arguments);
+            if (TYPE_ACTIONS.equals(ref.builtin)) return actions(ref, arguments);
             return callRemote(ref.server, ref.remoteName, arguments);
         } catch (Exception e) {
             return "TOOL_ERROR: " + (e.getMessage() == null ? e.toString() : e.getMessage());
         }
+    }
+
+    /** Permission group for a tool: custom MCP tools share their server policy. */
+    public synchronized String permissionKey(String toolName) {
+        ToolRef ref = toolRefs.get(toolName);
+        if (ref == null || ref.server == null) return toolName;
+        return PermissionManager.serverKey(ref.server.id);
     }
 
     public synchronized String testServer(Server server) {
@@ -241,12 +438,47 @@ public class McpManager {
         }
         if (!existed && servers.isEmpty()) {
             addDefaultServers();
-        } else if (version < 2 && !hasType(TYPE_LOCATION)) {
-            servers.add(defaultServer("builtin_location", "Геоданные", TYPE_LOCATION,
-                    "Текущее местоположение: координаты, город и страна."));
+        } else {
+            if (version < 2 && !hasType(TYPE_LOCATION)) {
+                servers.add(defaultServer("builtin_location", "Геолокация", TYPE_LOCATION,
+                        "Текущее местоположение: координаты, город и страна."));
+            }
+            if (version < 3) {
+                for (Server server : servers) {
+                    if (TYPE_LOCATION.equals(server.type)) server.name = "Геолокация";
+                }
+                if (!hasType(TYPE_FILES)) {
+                    Server files = defaultServer("builtin_files", "Файлы на телефоне", TYPE_FILES,
+                            "Поиск и чтение файлов, отправка найденных файлов в чат.");
+                    files.enabled = false;
+                    servers.add(files);
+                }
+                if (!hasType(TYPE_MUSIC)) {
+                    Server music = defaultServer("builtin_music", "Управление музыкой", TYPE_MUSIC,
+                            "Громкость, play/pause, переключение треков, поиск в Яндекс Музыке.");
+                    music.enabled = false;
+                    servers.add(music);
+                }
+            }
+            if (version < 4 && !hasType(TYPE_ACTIONS)) {
+                Server actions = defaultServer("builtin_actions", "Действия на телефоне",
+                        TYPE_ACTIONS,
+                        "Ссылки, приложения, будильник, таймер, «Поделиться», уведомления, батарея, сеть, время и календарь.");
+                actions.enabled = false;
+                servers.add(actions);
+            }
+            if (version < 6) {
+                for (Server server : servers) {
+                    if (TYPE_ACTIONS.equals(server.type)) {
+                        server.description = "Ссылки, приложения, будильник, таймер, "
+                                + "«Поделиться», уведомления, батарея, сеть, время, "
+                                + "календарь и напоминания.";
+                    }
+                }
+            }
         }
-        if (!existed || version < 2) {
-            prefs.edit().putInt("defaultsVersion", 2).apply();
+        if (!existed || version < 6) {
+            prefs.edit().putInt("defaultsVersion", 6).apply();
             save();
         }
     }
@@ -258,8 +490,21 @@ public class McpManager {
                 "Поиск информации в интернете через DuckDuckGo."));
         servers.add(defaultServer("builtin_currency", "Курсы валют", TYPE_CURRENCY,
                 "Курсы валют и конвертация сумм."));
-        servers.add(defaultServer("builtin_location", "Геоданные", TYPE_LOCATION,
+        servers.add(defaultServer("builtin_location", "Геолокация", TYPE_LOCATION,
                 "Текущее местоположение: координаты, город и страна."));
+        Server files = defaultServer("builtin_files", "Файлы на телефоне", TYPE_FILES,
+                "Поиск и чтение файлов, отправка найденных файлов в чат.");
+        files.enabled = false;
+        servers.add(files);
+        Server music = defaultServer("builtin_music", "Управление музыкой", TYPE_MUSIC,
+                "Громкость, play/pause, переключение треков, поиск в Яндекс Музыке.");
+        music.enabled = false;
+        servers.add(music);
+        Server actions = defaultServer("builtin_actions", "Действия на телефоне",
+                TYPE_ACTIONS,
+                "Ссылки, приложения, будильник, таймер, «Поделиться», уведомления, батарея, сеть, время, календарь и напоминания.");
+        actions.enabled = false;
+        servers.add(actions);
     }
 
     private boolean hasType(String type) {
@@ -351,6 +596,255 @@ public class McpManager {
         return info.describe();
     }
 
+    private String files(ToolRef ref, JSONObject args) throws Exception {
+        if ("device_latest_screenshot".equals(ref.remoteName)) {
+            List<FileTools.FoundFile> found = FileTools.latestImages(context, true, 1);
+            if (found.isEmpty()) {
+                return "TOOL_ERROR: скриншоты не найдены. Проверьте разрешение на фото/видео.";
+            }
+            FileTools.FoundFile file = found.get(0);
+            VisionAttachment image = FileTools.readImage(context, file.uri);
+            visionImages.add(image);
+            return "Последний скриншот: " + file.name + ". Изображение передано модели для анализа.";
+        }
+        if ("device_file_search".equals(ref.remoteName)) {
+            String query = args.optString("query", "").trim();
+            if (query.isEmpty()) return "TOOL_ERROR: укажите часть имени файла";
+            int limit = Math.max(1, Math.min(20, args.optInt("limit", 10)));
+            String sort = args.optString("sort", "name");
+            List<FileTools.FoundFile> found = FileTools.search(context, query, limit, sort);
+            if (found.isEmpty()) {
+                return "Файлы не найдены. Проверьте разрешение и добавьте папку доступа в настройках инструментов.";
+            }
+            StringBuilder out = new StringBuilder("Найденные файлы: ").append(found.size());
+            for (int i = 0; i < found.size(); i++) {
+                FileTools.FoundFile file = found.get(i);
+                out.append("\n").append(i + 1).append(". ").append(file.name)
+                        .append(" · ").append(FileTools.humanSize(file.size))
+                        .append(" · ").append(file.mime)
+                        .append(" · ").append(file.source)
+                        .append("\n").append(file.uri);
+            }
+            return out.toString();
+        }
+        if ("device_file_read".equals(ref.remoteName)) {
+            String uri = FileTools.normalizeMediaUri(args.optString("uri", "").trim());
+            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            String mime = context.getContentResolver().getType(android.net.Uri.parse(uri));
+            if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("image/")) {
+                VisionAttachment image = FileTools.readImage(context, uri);
+                visionImages.add(image);
+                return "Изображение " + image.name + " передано модели для анализа.";
+            }
+            if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/")) {
+                return "Это видеофайл. Содержимое видео не читается как текст. "
+                        + "Вызови device_video_analyze с uri=" + uri
+                        + ", чтобы извлечь кадры и распознать речь.";
+            }
+            long size = FileTools.sizeOf(context, uri);
+            if (size > FileTools.MAX_INLINE_READ_BYTES) {
+                return "Файл большой (" + FileTools.humanSize(size)
+                        + "), поэтому приложен в чат как файл.\n" + attachFile(uri);
+            }
+            String text = FileTools.readText(context, uri);
+            if (text.startsWith("TOOL_TOO_LARGE:")) {
+                return "Файл большой, поэтому приложен в чат как файл.\n" + attachFile(uri);
+            }
+            return text;
+        }
+        if ("device_video_analyze".equals(ref.remoteName)) {
+            String uri = FileTools.normalizeMediaUri(args.optString("uri", "").trim());
+            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            int frames = args.optInt("frames", 10);
+            VideoTools.Analysis analysis = VideoTools.analyze(context, uri, frames);
+            visionImages.addAll(analysis.frames);
+            StringBuilder out = new StringBuilder();
+            out.append("Видео: ").append(analysis.name)
+                    .append("\nДлительность: ").append(analysis.durationMs / 1000).append(" с")
+                    .append("\nРазмер кадра: ").append(analysis.width).append("×")
+                    .append(analysis.height)
+                    .append("\nПередано кадров модели: ").append(analysis.frames.size());
+            if (!analysis.frameTimes.isEmpty()) {
+                out.append("\nМоменты кадров:");
+                for (long time : analysis.frameTimes) {
+                    out.append(" ").append(formatVideoTime(time));
+                }
+            }
+            if (!analysis.transcript.isEmpty()) {
+                out.append("\n\nИсточник расшифровки: ").append(analysis.sttSource)
+                        .append("\nРасшифровка речи:\n").append(analysis.transcript);
+            } else if (!analysis.audioNote.isEmpty()) {
+                out.append("\n\nАудио: ").append(analysis.audioNote);
+            }
+            out.append("\n\nПроанализируй переданные кадры")
+                    .append(analysis.transcript.isEmpty() ? "" : " и расшифровку речи")
+                    .append(" и составь сводку. Кадры выбраны адаптивно по всему видео, "
+                            + "но если нужен более детальный просмотр конкретного момента — "
+                            + "вызови device_video_frames с times или start/end. Если "
+                            + "пользователь просил файлы — сохрани их через device_file_create "
+                            + "в разрешённой папке. Если нужно разделить визуальную и речевую "
+                            + "сводку — сделай два файла.");
+            return out.toString();
+        }
+        if ("device_video_frames".equals(ref.remoteName)) {
+            String uri = FileTools.normalizeMediaUri(args.optString("uri", "").trim());
+            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            VideoTools.FrameBatch batch = VideoTools.extractAtTimes(context, uri,
+                    args.optString("times", ""),
+                    args.optString("start", ""),
+                    args.optString("end", ""),
+                    args.optInt("count", 6));
+            visionImages.addAll(batch.frames);
+            StringBuilder out = new StringBuilder("Видео: ").append(batch.name)
+                    .append("\nПередано дополнительных кадров: ").append(batch.frames.size())
+                    .append("\nМоменты:");
+            for (long time : batch.frameTimes) {
+                out.append(" ").append(formatVideoTime(time));
+            }
+            out.append("\n\n").append(batch.note);
+            return out.toString();
+        }
+        if ("device_file_send_to_chat".equals(ref.remoteName)) {
+            String uri = FileTools.normalizeMediaUri(args.optString("uri", "").trim());
+            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            String mime = context.getContentResolver().getType(android.net.Uri.parse(uri));
+            String note = mime != null && mime.startsWith("video/")
+                    ? " Видео приложено к чату, но его содержимое не передано модели; "
+                    + "для анализа используй device_video_analyze."
+                    : "";
+            return "Файл добавлен в чат: " + attachFile(uri) + note;
+        }
+        if ("device_file_roots".equals(ref.remoteName)) {
+            return FileTools.describeRoots(context);
+        }
+        if ("device_file_backups".equals(ref.remoteName)) {
+            return FileTools.describeBackups(context);
+        }
+        if ("device_file_create".equals(ref.remoteName)) {
+            String folder = args.optString("folder_uri", "").trim();
+            if (folder.isEmpty()) folder = args.optString("root_uri", "").trim();
+            if (folder.isEmpty()) folder = args.optString("uri", "").trim();
+            String name = args.optString("name", "").trim();
+            String content = args.optString("content", "");
+            if (folder.isEmpty()) return "TOOL_ERROR: укажите folder_uri из device_file_roots";
+            if (name.isEmpty()) return "TOOL_ERROR: укажите name";
+            FileTools.WriteInfo info = FileTools.createText(context, folder, name, content);
+            return "Создан файл: " + info.name
+                    + "\nURI: " + info.uri
+                    + "\nРазмер: " + FileTools.humanSize(info.size)
+                    + "\n" + info.diff;
+        }
+        if ("device_file_write".equals(ref.remoteName)) {
+            String uri = args.optString("uri", "").trim();
+            String content = args.optString("content", "");
+            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            FileTools.WriteInfo info = FileTools.writeText(context, uri, content);
+            return "Файл обновлён: " + info.name
+                    + "\nURI: " + info.uri
+                    + "\nРазмер: " + FileTools.humanSize(info.size)
+                    + (info.backupId.isEmpty() ? ""
+                    : "\nРезервная копия: " + info.backupId)
+                    + "\n" + info.diff;
+        }
+        if ("device_file_delete".equals(ref.remoteName)) {
+            String uri = args.optString("uri", "").trim();
+            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            FileTools.BackupInfo backup = FileTools.deleteFile(context, uri);
+            return "Файл удалён: " + backup.name
+                    + "\nРезервная копия: " + backup.id
+                    + "\nВосстановить: device_file_restore с backup_id=" + backup.id;
+        }
+        if ("device_file_copy".equals(ref.remoteName)
+                || "device_file_move".equals(ref.remoteName)) {
+            String uri = args.optString("uri", "").trim();
+            String folder = args.optString("folder_uri", "").trim();
+            String name = args.optString("name", "").trim();
+            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            if (folder.isEmpty()) return "TOOL_ERROR: укажите folder_uri из device_file_roots";
+            boolean move = "device_file_move".equals(ref.remoteName);
+            FileTools.WriteInfo info = FileTools.copyFile(context, uri, folder, name, move);
+            return (move ? "Файл перемещён: " : "Файл скопирован: ") + info.name
+                    + "\nURI: " + info.uri
+                    + "\nРазмер: " + FileTools.humanSize(info.size)
+                    + "\n" + info.diff;
+        }
+        if ("device_file_restore".equals(ref.remoteName)) {
+            String id = args.optString("backup_id", "").trim();
+            if (id.isEmpty()) return "TOOL_ERROR: укажите backup_id";
+            FileTools.WriteInfo info = FileTools.restoreBackup(context, id);
+            return "Файл восстановлен: " + info.name
+                    + "\nURI: " + info.uri
+                    + "\nРазмер: " + FileTools.humanSize(info.size)
+                    + "\n" + info.diff;
+        }
+        return "TOOL_ERROR: неизвестный файловый инструмент";
+    }
+
+    private String attachFile(String uri) throws Exception {
+        ChatAttachment attachment = FileTools.sendToChat(context, uri);
+        attachments.add(attachment);
+        return attachment.name;
+    }
+
+    private String formatVideoTime(long ms) {
+        long total = Math.max(0, ms / 1000);
+        return String.format(Locale.getDefault(), "%02d:%02d", total / 60, total % 60);
+    }
+
+    private String music(JSONObject args) {
+        return MusicController.control(context,
+                args.optString("action", ""),
+                args.optString("query", ""),
+                args.optInt("percent", 50));
+    }
+
+    private String actions(ToolRef ref, JSONObject args) {
+        try {
+            switch (ref.remoteName) {
+                case "device_open_url":
+                    return DeviceTools.openUrl(context, args.optString("url", ""));
+                case "device_open_app":
+                    return DeviceTools.openApp(context, args.optString("app", ""));
+                case "device_set_alarm":
+                    return DeviceTools.setAlarm(context,
+                            args.optInt("hour", -1), args.optInt("minute", -1),
+                            args.optString("message", ""));
+                case "device_set_timer":
+                    return DeviceTools.setTimer(context,
+                            args.optInt("seconds", 0), args.optString("message", ""));
+                case "device_share_text":
+                    return DeviceTools.shareText(context, args.optString("text", ""));
+                case "device_notify":
+                    return DeviceTools.notify(context, args.optString("title", ""),
+                            args.optString("text", ""));
+                case "device_battery_status":
+                    return DeviceTools.batteryStatus(context);
+                case "device_network_status":
+                    return DeviceTools.networkStatus(context);
+                case "device_current_time":
+                    return DeviceTools.currentTime();
+                case "device_add_calendar_event":
+                    return DeviceTools.addCalendarEvent(context,
+                            args.optString("title", ""),
+                            args.optString("start", ""),
+                            args.optInt("duration_minutes", 60),
+                            args.optString("description", ""),
+                            args.optString("location", ""));
+                case "device_set_reminder":
+                    return DeviceTools.setReminder(context,
+                            args.optString("title", ""),
+                            args.optString("text", ""),
+                            args.optInt("delay_seconds", 0),
+                            args.optInt("delay_minutes", 0),
+                            args.optString("time", ""));
+                default:
+                    return "TOOL_ERROR: неизвестное действие";
+            }
+        } catch (Exception e) {
+            return "TOOL_ERROR: " + (e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
     private String weather(JSONObject args) throws Exception {
         String city = args.optString("city", "").trim();
         int days = Math.max(1, Math.min(7, args.optInt("days", 3)));
@@ -360,7 +854,7 @@ public class McpManager {
         String country;
         if (city.isEmpty()) {
             if (!hasEnabledType(TYPE_LOCATION)) {
-                return "TOOL_ERROR: укажите город или включите сервер «Геоданные»";
+                return "TOOL_ERROR: укажите город или включите инструмент «Геолокация»";
             }
             LocationProvider.Info location = LocationProvider.get(context, 12_000);
             lat = location.latitude;
@@ -595,7 +1089,7 @@ public class McpManager {
         initParams.put("capabilities", new JSONObject());
         JSONObject client = new JSONObject();
         client.put("name", "Voice Assistant");
-        client.put("version", "0.1.0");
+        client.put("version", BuildConfig.VERSION_NAME);
         initParams.put("clientInfo", client);
         rpc(server, "initialize", initParams);
         try {

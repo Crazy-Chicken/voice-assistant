@@ -20,12 +20,18 @@ public class OpenCodeVoiceSession extends VoiceInteractionSession {
             VoiceLauncher.startHeadless(getContext());
             finish();
         } else {
-            // startAssistantActivity launches a normal full-screen assistant
-            // Activity outside the session window. Unlike startVoiceActivity,
-            // the Activity is not tied to the session lifetime, so the empty
-            // session can be finished immediately and won't hold window focus.
-            startAssistantActivity(VoiceLauncher.mainIntent(getContext()));
-            finish();
+            // Use a normal Activity launch so an existing MainActivity task is
+            // reused. startAssistantActivity always creates a task of type
+            // "assistant", which produced a second app instance when the user
+            // already had the app open.
+            try {
+                getContext().startActivity(VoiceLauncher.mainIntent(getContext()));
+                finish();
+            } catch (Exception e) {
+                Log.w("VoiceAssistant", "normal assistant launch failed: " + e.getMessage());
+                startAssistantActivity(VoiceLauncher.mainIntent(getContext()));
+                finish();
+            }
         }
     }
 }

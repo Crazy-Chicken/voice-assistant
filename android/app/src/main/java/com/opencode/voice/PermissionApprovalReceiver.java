@@ -1,0 +1,30 @@
+package com.opencode.voice;
+
+import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+/** Resolves agent permission requests from notification actions. */
+public class PermissionApprovalReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        String requestId = intent.getStringExtra(PermissionManager.EXTRA_REQUEST_ID);
+        if (requestId == null || requestId.isEmpty()) return;
+
+        boolean allow = PermissionManager.ACTION_ALLOW.equals(action)
+                || PermissionManager.ACTION_ALWAYS.equals(action);
+        boolean remember = PermissionManager.ACTION_ALWAYS.equals(action);
+        PermissionManager.resolve(requestId, allow, remember);
+
+        int notificationId = intent.getIntExtra(
+                PermissionManager.EXTRA_NOTIFICATION_ID, 0);
+        if (notificationId != 0) {
+            NotificationManager manager =
+                    (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) manager.cancel(notificationId);
+        }
+    }
+}

@@ -23,7 +23,7 @@ public final class LocalStats {
     }
 
     public static synchronized void record(Context context, boolean voice, String model,
-                                           OpenCodeClient.Result result, long audioMs,
+                                           ProviderClient.Result result, long audioMs,
                                            boolean success) {
         JSONObject stats = load(context);
         long now = System.currentTimeMillis();
@@ -46,6 +46,10 @@ public final class LocalStats {
                 stats.put("completionTokens", stats.optLong("completionTokens", 0) + completion);
                 stats.put("totalTokens", stats.optLong("totalTokens", 0) + total);
                 stats.put("toolCalls", stats.optInt("toolCalls", 0) + result.toolCallsCount);
+                double cost = result.costUsd > 0 ? result.costUsd : 0;
+                if (cost > 0) {
+                    stats.put("costUsd", stats.optDouble("costUsd", 0) + cost);
+                }
 
                 JSONObject byModel = stats.optJSONObject("byModel");
                 if (byModel == null) byModel = new JSONObject();
@@ -54,6 +58,9 @@ public final class LocalStats {
                 item.put("requests", item.optInt("requests", 0) + 1);
                 item.put("totalTokens", item.optLong("totalTokens", 0) + total);
                 item.put("audioSeconds", item.optDouble("audioSeconds", 0) + audioSeconds);
+                if (result.costUsd > 0) {
+                    item.put("costUsd", item.optDouble("costUsd", 0) + result.costUsd);
+                }
                 byModel.put(displayModel, item);
                 stats.put("byModel", byModel);
             }
@@ -83,6 +90,7 @@ public final class LocalStats {
                     row.put("requests", item.optInt("requests", 0));
                     row.put("totalTokens", item.optLong("totalTokens", 0));
                     row.put("audioSeconds", item.optDouble("audioSeconds", 0));
+                    row.put("costUsd", item.optDouble("costUsd", 0));
                     array.put(row);
                 }
             }

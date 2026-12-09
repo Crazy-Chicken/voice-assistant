@@ -23,11 +23,23 @@ public class ChatStore {
         public String role;
         public String content;
         public long createdAt;
+        public String attachmentUri = "";
+        public String attachmentName = "";
+        public String attachmentMime = "";
+        public String agentRunId = "";
 
         public Message(String role, String content, long createdAt) {
             this.role = role;
             this.content = content;
             this.createdAt = createdAt;
+        }
+
+        public Message(String role, String content, long createdAt,
+                       String attachmentUri, String attachmentName, String attachmentMime) {
+            this(role, content, createdAt);
+            this.attachmentUri = attachmentUri == null ? "" : attachmentUri;
+            this.attachmentName = attachmentName == null ? "" : attachmentName;
+            this.attachmentMime = attachmentMime == null ? "" : attachmentMime;
         }
     }
 
@@ -39,6 +51,8 @@ public class ChatStore {
         public long createdAt;
         public long updatedAt;
         public boolean loaded;
+        public String summary = "";
+        public int summaryUpTo = 0;
         public final ArrayList<Message> messages = new ArrayList<>();
 
         public Session(String id, String title) {
@@ -97,8 +111,33 @@ public class ChatStore {
     }
 
     public void append(String id, String role, String content) {
+        append(id, role, content, "");
+    }
+
+    public void append(String id, String role, String content, String agentRunId) {
         Session session = ensure(id);
-        session.messages.add(new Message(role, content, System.currentTimeMillis()));
+        Message message = new Message(role, content, System.currentTimeMillis());
+        message.agentRunId = agentRunId == null ? "" : agentRunId;
+        session.messages.add(message);
+        session.messageCount = session.messages.size();
+        session.preview = previewOf(content);
+        session.updatedAt = System.currentTimeMillis();
+        session.loaded = true;
+        if (DEFAULT_TITLE.equals(session.title) && "user".equals(role)) {
+            session.title = titleFromText(content);
+        }
+        save();
+    }
+
+    public void appendAttachment(String id, String role, String content,
+                                 ChatAttachment attachment) {
+        if (attachment == null) {
+            append(id, role, content);
+            return;
+        }
+        Session session = ensure(id);
+        session.messages.add(new Message(role, content, System.currentTimeMillis(),
+                attachment.uri, attachment.name, attachment.mime));
         session.messageCount = session.messages.size();
         session.preview = previewOf(content);
         session.updatedAt = System.currentTimeMillis();
@@ -130,6 +169,15 @@ public class ChatStore {
         String value = title == null ? "" : title.trim();
         if (value.isEmpty()) return;
         session.title = value.length() > 120 ? value.substring(0, 120) : value;
+        session.updatedAt = System.currentTimeMillis();
+        save();
+    }
+
+    public void updateSummary(String id, String summary, int summaryUpTo) {
+        Session session = get(id);
+        if (session == null) return;
+        session.summary = summary == null ? "" : summary.trim();
+        session.summaryUpTo = Math.max(0, summaryUpTo);
         session.updatedAt = System.currentTimeMillis();
         save();
     }
@@ -173,6 +221,8 @@ public class ChatStore {
                 session.createdAt = object.optLong("createdAt", session.createdAt);
                 session.updatedAt = object.optLong("updatedAt", session.updatedAt);
                 session.loaded = object.optBoolean("loaded", true);
+                session.summary = object.optString("summary", "");
+                session.summaryUpTo = object.optInt("summaryUpTo", 0);
                 JSONArray messages = object.optJSONArray("messages");
                 if (messages != null) {
                     for (int j = 0; j < messages.length(); j++) {
@@ -181,8 +231,13 @@ public class ChatStore {
                         session.messages.add(new Message(
                                 message.optString("role", ""),
                                 message.optString("content", ""),
-                                message.optLong("createdAt", 0)
+                                message.optLong("createdAt", 0),
+                                message.optString("attachmentUri", ""),
+                                message.optString("attachmentName", ""),
+                                message.optString("attachmentMime", "")
                         ));
+                        session.messages.get(session.messages.size() - 1).agentRunId =
+                                message.optString("agentRunId", "");
                     }
                 }
                 sessions.add(session);
@@ -204,12 +259,22 @@ public class ChatStore {
                 object.put("createdAt", session.createdAt);
                 object.put("updatedAt", session.updatedAt);
                 object.put("loaded", session.loaded);
+                object.put("summary", session.summary == null ? "" : session.summary);
+                object.put("summaryUpTo", session.summaryUpTo);
                 JSONArray messages = new JSONArray();
                 for (Message message : session.messages) {
                     JSONObject item = new JSONObject();
                     item.put("role", message.role);
                     item.put("content", message.content);
                     item.put("createdAt", message.createdAt);
+                    if (message.attachmentUri != null && !message.attachmentUri.isEmpty()) {
+                        item.put("attachmentUri", message.attachmentUri);
+                        item.put("attachmentName", message.attachmentName);
+                        item.put("attachmentMime", message.attachmentMime);
+                    }
+                    if (message.agentRunId != null && !message.agentRunId.isEmpty()) {
+                        item.put("agentRunId", message.agentRunId);
+                    }
                     messages.put(item);
                 }
                 object.put("messages", messages);

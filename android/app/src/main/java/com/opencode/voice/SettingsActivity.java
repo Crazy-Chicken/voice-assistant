@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
@@ -62,6 +64,8 @@ import java.util.concurrent.Executors;
 public class SettingsActivity extends AppCompatActivity {
     private static final int REQ_ASSISTANT_ROLE = 400;
     private static final int REQ_LOCATION_PERMISSION = 401;
+    private static final int REQ_FILE_TREE = 402;
+    private static final int REQ_FILE_PERMISSIONS = 403;
 
     private TextInputEditText urlInput;
     private TextInputEditText tokenInput;
@@ -69,38 +73,67 @@ public class SettingsActivity extends AppCompatActivity {
     private TextView connectionText;
 
     private MaterialButton providerButton;
+    private MaterialButton providerEditButton;
     private MaterialButton modelButton;
-    private MaterialButton mcpButton;
+    private MaterialButton roleExploreButton;
+    private MaterialButton roleWriterButton;
+    private MaterialButton reasoningButton;
+    private MaterialButton topKButton;
+    private TextView modelParamsHint;
+    private Slider temperatureSlider;
+    private Slider topPSlider;
+    private View temperatureBlock;
+    private View topPBlock;
     private MaterialButton styleButton;
     private MaterialButton sessionOpenButton;
     private MaterialButton startScreenButton;
     private TextInputEditText instructionInput;
     private MaterialButton ttsEngineButton;
     private MaterialButton ttsVoiceButton;
+    private MaterialButton sttSourceButton;
+    private MaterialButton sttProviderModelButton;
+    private MaterialButton ttsSourceButton;
+    private MaterialButton ttsProviderModelButton;
+    private MaterialButton ttsProviderVoiceButton;
     private MaterialButton offlineSpeechButton;
     private LinearLayout androidTtsGroup;
+    private View ttsRateBlock;
+    private View ttsPitchBlock;
+    private TextView speechRouteText;
+    private TextView ttsRouteText;
     private MaterialButton checkButton;
     private MaterialButton roleButton;
     private TextView roleStatusText;
     private MaterialButton testVoiceButton;
+    private AudioWaveView testVoiceWave;
     private MaterialButton refreshStatsButton;
     private LinearLayout statsContainer;
     private LinearLayout mcpContainer;
+    private LinearLayout toolsContainer;
     private McpManager mcpManager;
+    private PromptCommandStore commandStore;
+    private LinearLayout commandsContainer;
     private TextView locationStatusText;
     private MaterialButton locationPermissionButton;
+    private String pendingToolId = "";
 
     private TabLayout tabLayout;
     private final List<View> pages = new ArrayList<>();
+    private int selectedTabIndex = 0;
 
     private SharedPreferences prefs;
-    private String selectedProvider = "";
-    private String selectedModel = "";
+    private ProviderStore providerStore;
+    private TextView connectionProviderText;
     private final LinkedHashSet<String> selectedMcp = new LinkedHashSet<>();
 
     private TtsManager tts;
     private boolean checkingConnection = false;
+    private boolean updatingModelControls = false;
+    private boolean modelConfigLoading = false;
+    private boolean modelParamsDirty = false;
+    private String modelConfigError = "";
     private String appliedTheme = "";
+    private static int pendingTabScrollX = -1;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     private interface FloatConsumer {
@@ -112,10 +145,13 @@ public class SettingsActivity extends AppCompatActivity {
         setTheme(ThemeManager.themeRes(this));
         super.onCreate(savedInstanceState);
         appliedTheme = ThemeManager.current(this);
+        if (savedInstanceState != null) {
+            selectedTabIndex = savedInstanceState.getInt("settings_tab", 0);
+        }
         prefs = getSharedPreferences("opencode_voice", MODE_PRIVATE);
+        providerStore = new ProviderStore(this);
         mcpManager = new McpManager(this);
-        selectedProvider = prefs.getString("provider", "");
-        selectedModel = prefs.getString("model", "");
+        commandStore = new PromptCommandStore(this);
         selectedMcp.clear();
         selectedMcp.addAll(prefs.getStringSet("mcpServers", Collections.emptySet()));
 
@@ -129,7 +165,8 @@ public class SettingsActivity extends AppCompatActivity {
 
             @Override
             public void onSpeakingChanged(boolean speaking) {
-                // no special UI in settings
+                if (isFinishing() || isDestroyed()) return;
+                updateTestVoiceUi(speaking);
             }
         });
         updateTtsButtons();
@@ -140,10 +177,16 @@ public class SettingsActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         if (!appliedTheme.equals(ThemeManager.current(this))) {
+            pendingTabScrollX = tabLayout == null ? -1 : tabLayout.getScrollX();
             recreate();
             return;
         }
         if (tts != null) tts.refresh();
+        if (providerStore != null) providerStore.reload();
+        loadConnectionInputs();
+        updateSelectionButtons();
+        applyModelParamsUi(activeProvider());
+        refreshModelConfigIfNeeded();
         updateTtsButtons();
         updateRoleStatus();
         updateLocationPermissionUi();
@@ -190,6 +233,9 @@ public class SettingsActivity extends AppCompatActivity {
         tabLayout.setSelectedTabIndicatorHeight(dp(3));
         tabLayout.setTabTextColors(ThemeManager.color(this, R.color.text_muted), ThemeManager.color(this, R.color.text));
         tabLayout.setBackgroundColor(0x00000000);
+        if (pendingTabScrollX >= 0) {
+            tabLayout.setAlpha(0f);
+        }
         root.addView(tabLayout, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -200,7 +246,7 @@ public class SettingsActivity extends AppCompatActivity {
         buildModelPage(pagesContainer);
         buildChatPage(pagesContainer);
         buildVoicePage(pagesContainer);
-        buildConnectionPage(pagesContainer);
+        buildSystemPage(pagesContainer);
         buildStatsPage(pagesContainer);
         buildMcpPage(pagesContainer);
         buildThemePage(pagesContainer);
@@ -209,16 +255,23 @@ public class SettingsActivity extends AppCompatActivity {
         tabLayout.addTab(tabLayout.newTab().setText("Модель"));
         tabLayout.addTab(tabLayout.newTab().setText("Чаты"));
         tabLayout.addTab(tabLayout.newTab().setText("Голос"));
-        tabLayout.addTab(tabLayout.newTab().setText("Связь"));
+        tabLayout.addTab(tabLayout.newTab().setText("Система"));
         tabLayout.addTab(tabLayout.newTab().setText("Статистика"));
-        tabLayout.addTab(tabLayout.newTab().setText("MCP"));
+        tabLayout.addTab(tabLayout.newTab().setText("Инструменты"));
         tabLayout.addTab(tabLayout.newTab().setText("Вид"));
         tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
             public void onTabSelected(TabLayout.Tab tab) {
+                selectedTabIndex = tab.getPosition();
+                saveConnection();
+                saveModelParams();
                 showPage(tab.getPosition());
+                if (tab.getPosition() == 0) refreshModelConfigIfNeeded();
                 if (tab.getPosition() == 4) loadStats();
-                if (tab.getPosition() == 5) refreshMcpList();
+                if (tab.getPosition() == 5) {
+                    refreshToolsList();
+                    refreshMcpList();
+                }
             }
 
             @Override
@@ -237,8 +290,22 @@ public class SettingsActivity extends AppCompatActivity {
             v.setPadding(0, bars.top, 0, Math.max(bars.bottom, ime.bottom));
             return insets;
         });
-        tabLayout.selectTab(tabLayout.getTabAt(0));
-        showPage(0);
+        int initialTab = Math.max(0, Math.min(tabLayout.getTabCount() - 1, selectedTabIndex));
+        TabLayout.Tab tab = tabLayout.getTabAt(initialTab);
+        if (tab != null) {
+            tabLayout.selectTab(tab);
+            tabLayout.setScrollPosition(initialTab, 0f, true);
+        }
+        tabLayout.post(() -> {
+            if (pendingTabScrollX >= 0) {
+                tabLayout.scrollTo(pendingTabScrollX, 0);
+                pendingTabScrollX = -1;
+                tabLayout.setAlpha(1f);
+            } else {
+                tabLayout.setScrollPosition(initialTab, 0f, true);
+            }
+        });
+        showPage(initialTab);
     }
 
     private void buildModelPage(FrameLayout container) {
@@ -247,39 +314,107 @@ public class SettingsActivity extends AppCompatActivity {
         MaterialCardView card = card();
         LinearLayout cardContent = cardContent(card);
 
-        providerButton = secondaryButton("Провайдер: OpenCode Go");
-        providerButton.setEnabled(false);
+        providerButton = secondaryButton("Провайдер: " + activeProvider().name);
+        providerButton.setOnClickListener(v -> showProviderDialog());
         cardContent.addView(providerButton);
 
-        modelButton = secondaryButton("Модель: " + OpenCodeClient.displayModel(selectedModel));
+        providerEditButton = secondaryButton("Настроить провайдера");
+        providerEditButton.setOnClickListener(v -> showProviderEditor(activeProvider(), false));
+        cardContent.addView(providerEditButton);
+
+        modelButton = secondaryButton("Модель: " + ProviderClient.displayModel(activeProvider()));
         modelButton.setOnClickListener(v -> fetchDirectModels());
         cardContent.addView(modelButton);
 
-        mcpButton = secondaryButton("MCP: 0 включено");
-        mcpButton.setOnClickListener(v -> {
-            if (tabLayout == null) return;
-            TabLayout.Tab tab = tabLayout.getTabAt(5);
-            if (tab != null) tab.select();
-        });
-        cardContent.addView(mcpButton);
-
-        cardContent.addView(muted("MCP-серверы включаются в отдельной вкладке. Встроенные инструменты работают без ключей, свой сервер можно добавить по HTTP."));
+        cardContent.addView(muted("Провайдеров можно добавлять сколько угодно; активный используется для чата и инструментов."));
         content.addView(card);
 
-        content.addView(sectionTitle("Параметры ответа"));
+        content.addView(sectionTitle("Модели помощников"));
+        MaterialCardView rolesCard = card();
+        LinearLayout roles = cardContent(rolesCard);
+        roleExploreButton = secondaryButton("Помощник explore: как у агента");
+        roleExploreButton.setOnClickListener(v ->
+                showRoleModelDialog(AgentRoleStore.ROLE_EXPLORE));
+        roles.addView(roleExploreButton);
+        roleWriterButton = secondaryButton("Помощник writer: как у агента");
+        roleWriterButton.setOnClickListener(v ->
+                showRoleModelDialog(AgentRoleStore.ROLE_WRITER));
+        roles.addView(roleWriterButton);
+        roles.addView(muted("Если модель не задана, помощник использует модель активного агента. "
+                + "«Авто» выбирает самую дешёвую модель с поддержкой инструментов из списка провайдера."));
+        content.addView(rolesCard);
+
+        content.addView(sectionTitle("Параметры модели"));
         MaterialCardView paramsCard = card();
         LinearLayout params = cardContent(paramsCard);
-        addSlider(params, "Температура", 0f, 1.5f, 0.05f,
-                prefs.getFloat("temperature", 0.3f), 2, value ->
-                        prefs.edit().putFloat("temperature", value).apply());
-        params.addView(muted("Для коротких голосовых ответов обычно достаточно температуры 0.2–0.5."));
+        modelParamsHint = muted("");
+        params.addView(modelParamsHint);
+
+        reasoningButton = secondaryButton("Уровень размышлений: не задано");
+        reasoningButton.setOnClickListener(v -> showReasoningDialog());
+        params.addView(reasoningButton);
+
+        temperatureSlider = addSlider(params, "Температура (temperature)", 0f, 1.5f, 0.05f,
+                activeProvider().effectiveTemperature(prefs.getFloat("temperature", 0.3f)),
+                2, value -> {
+                    if (updatingModelControls) return;
+                    activeProvider().temperature = value;
+                    prefs.edit().putFloat("temperature", value).apply();
+                    modelParamsDirty = true;
+                });
+        temperatureBlock = (View) temperatureSlider.getParent();
+        params.addView(muted("Для коротких голосовых ответов обычно достаточно 0.2–0.5."));
+
+        topPSlider = addSlider(params, "top_p", 0f, 1f, 0.01f,
+                activeProvider().topP >= 0f ? activeProvider().topP : 1f, 2, value -> {
+                    if (updatingModelControls) return;
+                    activeProvider().topP = value;
+                    modelParamsDirty = true;
+                });
+        topPBlock = (View) topPSlider.getParent();
+
+        topKButton = secondaryButton("top_k: не задан");
+        topKButton.setOnClickListener(v -> showTopKDialog());
+        params.addView(topKButton);
+        params.addView(muted("Показываются только параметры, которые сообщает конфиг выбранной модели. Названия уровней reasoning не переводятся. Если провайдер не принимает параметр вместе с инструментами, приложение повторит запрос без него."));
         content.addView(paramsCard);
 
-        content.addView(sectionTitle("Сессии"));
-        MaterialCardView sessionCard = card();
-        LinearLayout sessionContent = cardContent(sessionCard);
-        sessionContent.addView(muted("Диалоги, история, создание, переименование и удаление — в меню на главном экране."));
-        content.addView(sessionCard);
+        content.addView(sectionTitle("Подключение"));
+        MaterialCardView connectionCard = card();
+        LinearLayout connectionContent = cardContent(connectionCard);
+
+        connectionProviderText = muted("");
+        connectionContent.addView(connectionProviderText);
+
+        TextInputLayout urlLayout = field("Базовый URL провайдера");
+        urlInput = input(urlLayout, null);
+        urlInput.setSingleLine(true);
+        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        connectionContent.addView(urlLayout);
+
+        TextInputLayout tokenLayout = field("Ключ провайдера");
+        tokenInput = input(tokenLayout, null);
+        tokenInput.setSingleLine(true);
+        tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        connectionContent.addView(tokenLayout);
+
+        checkButton = primaryButton("Проверить ключ и параметры модели");
+        checkButton.setOnClickListener(v -> checkConnection());
+        connectionContent.addView(checkButton);
+
+        connectionText = new TextView(this);
+        connectionText.setText("Проверка ещё не выполнялась");
+        connectionText.setTextSize(13);
+        connectionText.setTextColor(ThemeManager.color(this, R.color.text_muted));
+        connectionText.setLineSpacing(dp(2), 1f);
+        connectionText.setPadding(0, dp(10), 0, 0);
+        connectionContent.addView(connectionText);
+        connectionContent.addView(muted("Ключ API хранится на телефоне в зашифрованном виде (Android Keystore) и отправляется напрямую выбранному провайдеру."));
+        connectionContent.addView(muted("Проверка использует GET /models. Если сервер не поддерживает список моделей, введите ID модели вручную."));
+        content.addView(connectionCard);
+
+        loadConnectionInputs();
+        applyModelParamsUi(activeProvider());
     }
 
     private void buildChatPage(FrameLayout container) {
@@ -333,13 +468,163 @@ public class SettingsActivity extends AppCompatActivity {
         instructionContent.addView(muted("Например: «Обращайся на ты», «Сначала предлагай краткий ответ», «Не используй англицизмы». Инструкция сохраняется автоматически."));
         content.addView(instructionCard);
 
+        content.addView(sectionTitle("Команды"));
+        MaterialCardView commandCard = card();
+        LinearLayout commandContent = cardContent(commandCard);
+        commandsContainer = new LinearLayout(this);
+        commandsContainer.setOrientation(LinearLayout.VERTICAL);
+        commandContent.addView(commandsContainer);
+        MaterialButton addCommand = secondaryButton("Добавить команду");
+        addCommand.setOnClickListener(v -> showCommandDialog(null));
+        commandContent.addView(addCommand);
+        commandContent.addView(muted("В чате введите /имя команды или выберите её в меню. Текст команды подставляется в запрос. Например: /перевод и текст."));
+        content.addView(commandCard);
+        refreshCommandsList();
+
         content.addView(sectionTitle("Вложения"));
         MaterialCardView filesCard = card();
         LinearLayout files = cardContent(filesCard);
-        files.addView(muted("В чате можно прикрепить фото, текст, JSON, CSV или другой файл до 5 МБ. Текстовые файлы передаются модели как текст, изображения — как изображения; для фото нужна модель с поддержкой vision."));
+        files.addView(muted("В чате можно прикрепить фото, текст, JSON, CSV или другой файл. Маленькие текстовые файлы передаются модели содержимым, большие — прикладываются как файл до 200 МБ; изображения передаются как изображения, для фото нужна модель с поддержкой vision."));
         content.addView(filesCard);
 
+        content.addView(sectionTitle("Сессии"));
+        MaterialCardView sessionCard = card();
+        LinearLayout sessionContent = cardContent(sessionCard);
+        sessionContent.addView(muted("Диалоги, история, создание, переименование и удаление — в меню на главном экране. Здесь выбирается только то, какая сессия открывается при запуске."));
+        content.addView(sessionCard);
+
         updateChatButtons();
+    }
+
+    private void refreshCommandsList() {
+        if (commandsContainer == null) return;
+        commandsContainer.removeAllViews();
+        List<PromptCommandStore.Command> commands = commandStore.list();
+        if (commands.isEmpty()) {
+            TextView empty = muted("Команд пока нет. Добавьте свою первую команду.");
+            empty.setPadding(0, 0, 0, dp(4));
+            commandsContainer.addView(empty);
+            return;
+        }
+        for (PromptCommandStore.Command command : commands) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(6), 0, dp(6));
+            LinearLayout text = new LinearLayout(this);
+            text.setOrientation(LinearLayout.VERTICAL);
+            TextView name = new TextView(this);
+            name.setText("/" + command.name);
+            name.setTextSize(14);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
+            name.setTextColor(ThemeManager.color(this, R.color.text));
+            text.addView(name);
+            TextView preview = new TextView(this);
+            preview.setText(command.description.isEmpty()
+                    ? command.prompt : command.description);
+            preview.setTextSize(11);
+            preview.setTextColor(ThemeManager.color(this, R.color.text_muted));
+            preview.setMaxLines(2);
+            text.addView(preview);
+            row.addView(text, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView edit = new TextView(this);
+            edit.setText("Изменить");
+            edit.setTextSize(12);
+            edit.setTypeface(Typeface.DEFAULT_BOLD);
+            edit.setTextColor(ThemeManager.color(this, R.color.primary));
+            edit.setPadding(dp(8), dp(4), dp(8), dp(4));
+            edit.setOnClickListener(v -> showCommandDialog(command));
+            row.addView(edit);
+            TextView delete = new TextView(this);
+            delete.setText("Удалить");
+            delete.setTextSize(12);
+            delete.setTextColor(ThemeManager.color(this, R.color.error));
+            delete.setPadding(dp(8), dp(4), 0, dp(4));
+            delete.setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
+                    .setTitle("Удалить команду?")
+                    .setMessage("/" + command.name)
+                    .setPositiveButton("Удалить", (dialog, which) -> {
+                        commandStore.delete(command.id);
+                        refreshCommandsList();
+                    })
+                    .setNegativeButton("Отмена", null)
+                    .show());
+            row.addView(delete);
+            commandsContainer.addView(row);
+        }
+    }
+
+    private void showCommandDialog(PromptCommandStore.Command command) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(8);
+        content.setPadding(pad, pad, pad, 0);
+
+        TextInputLayout nameLayout = field("Имя команды");
+        TextInputEditText nameInput = input(nameLayout, null);
+        nameInput.setSingleLine(true);
+        nameLayout.setHint("Имя команды: буквы, цифры, _ и -");
+        content.addView(nameLayout);
+
+        TextInputLayout promptLayout = field("Текст команды");
+        TextInputEditText promptInput = input(promptLayout, null);
+        promptInput.setMinLines(4);
+        promptInput.setMaxLines(8);
+        promptInput.setGravity(Gravity.TOP | Gravity.START);
+        promptInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        promptLayout.setHint("Что отправить модели");
+        content.addView(promptLayout);
+
+        TextInputLayout descriptionLayout = field("Описание (необязательно)");
+        TextInputEditText descriptionInput = input(descriptionLayout, null);
+        descriptionInput.setSingleLine(true);
+        descriptionLayout.setHint("Короткое описание для окна команд");
+        content.addView(descriptionLayout);
+
+        if (command != null) {
+            nameInput.setText(command.name);
+            descriptionInput.setText(command.description);
+            promptInput.setText(command.prompt);
+        }
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(command == null ? "Новая команда" : "Изменить команду")
+                .setView(content)
+                .setPositiveButton("Сохранить", (dialog, which) -> {
+                    String name = nameInput.getText() == null
+                            ? "" : nameInput.getText().toString().trim();
+                    String description = descriptionInput.getText() == null
+                            ? "" : descriptionInput.getText().toString().trim();
+                    String prompt = promptInput.getText() == null
+                            ? "" : promptInput.getText().toString().trim();
+                    if (name.isEmpty() || prompt.isEmpty()) {
+                        toast("Укажите имя и текст команды");
+                        return;
+                    }
+                    String nameError = PromptCommandStore.validateName(name);
+                    if (!nameError.isEmpty()) {
+                        toast(nameError);
+                        return;
+                    }
+                    PromptCommandStore.Command existing = commandStore.find(name);
+                    if (existing != null
+                            && (command == null || !existing.id.equals(command.id))) {
+                        toast("Команда /" + name + " уже существует");
+                        return;
+                    }
+                    if (command == null) {
+                        commandStore.add(name, description, prompt);
+                    } else {
+                        commandStore.update(command.id, name, description, prompt);
+                    }
+                    refreshCommandsList();
+                    setStatus("Команда сохранена");
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void showStyleDialog() {
@@ -412,19 +697,258 @@ public class SettingsActivity extends AppCompatActivity {
                 + ("chat".equals(prefs.getString("startScreen", "voice")) ? "Чат" : "Голос"));
     }
 
+    private void applyModelParamsUi(ProviderStore.Provider provider) {
+        if (reasoningButton == null || temperatureBlock == null || topPBlock == null
+                || topKButton == null || modelParamsHint == null) {
+            return;
+        }
+        if (provider == null) provider = activeProvider();
+        updatingModelControls = true;
+        try {
+            boolean known = provider.modelConfigKnown;
+            boolean hasReasoning = provider.supportsReasoning
+                    && !provider.reasoningEfforts().isEmpty();
+            boolean showTemperature = known && provider.supportsTemperature;
+            boolean showTopP = known && provider.supportsTopP;
+            boolean showTopK = known && provider.supportsTopK;
+
+            reasoningButton.setVisibility(hasReasoning ? View.VISIBLE : View.GONE);
+            reasoningButton.setText("Уровень размышлений: "
+                    + (provider.reasoningEffort == null || provider.reasoningEffort.isEmpty()
+                    ? "не задано" : provider.reasoningEffort));
+            temperatureBlock.setVisibility(showTemperature ? View.VISIBLE : View.GONE);
+            topPBlock.setVisibility(showTopP ? View.VISIBLE : View.GONE);
+            topKButton.setVisibility(showTopK ? View.VISIBLE : View.GONE);
+
+            if (showTemperature) {
+                setSliderValue(temperatureSlider,
+                        provider.effectiveTemperature(prefs.getFloat("temperature", 0.3f)));
+            }
+            if (showTopP) {
+                setSliderValue(topPSlider, provider.topP >= 0f ? provider.topP : 1f);
+            }
+            topKButton.setText("top_k: " + (provider.topK > 0
+                    ? String.valueOf(provider.topK) : "не задан"));
+            String priceText = provider.priceKnown
+                    ? String.format(Locale.US,
+                    "\nЦена: $%.2f вход / $%.2f выход за 1M токенов",
+                    provider.inputPrice, provider.outputPrice)
+                    : "";
+
+            if (!known) {
+                if (provider.key == null || provider.key.trim().isEmpty()
+                        || ProviderClient.apiModel(provider).isEmpty()) {
+                    modelParamsHint.setText("Добавьте ключ и выберите модель, чтобы загрузить параметры.");
+                } else if (modelConfigLoading) {
+                    modelParamsHint.setText("Загружаю конфиг модели…");
+                } else if (!modelConfigError.isEmpty()) {
+                    modelParamsHint.setText("Конфиг не загружен: " + modelConfigError);
+                } else if (provider.modelConfigChecked) {
+                    modelParamsHint.setText("Провайдер не сообщает параметры для этой модели.");
+                } else {
+                    modelParamsHint.setText("Параметры модели ещё не загружены.");
+                }
+            } else if (!hasReasoning && !showTemperature && !showTopP && !showTopK) {
+                modelParamsHint.setText("У этой модели нет настраиваемых параметров в конфиге."
+                        + priceText);
+            } else {
+                String label = provider.modelName == null || provider.modelName.isEmpty()
+                        ? ProviderClient.displayModel(provider) : provider.modelName;
+                modelParamsHint.setText("Конфиг модели: " + label + priceText);
+            }
+        } finally {
+            updatingModelControls = false;
+        }
+    }
+
+    private void setSliderValue(Slider slider, float value) {
+        if (slider == null) return;
+        float from = slider.getValueFrom();
+        float to = slider.getValueTo();
+        float step = slider.getStepSize();
+        float clamped = Math.max(from, Math.min(to, value));
+        if (step > 0f) {
+            clamped = Math.round((clamped - from) / step) * step + from;
+        }
+        slider.setValue(Math.max(from, Math.min(to, clamped)));
+    }
+
+    private void showReasoningDialog() {
+        ProviderStore.Provider provider = activeProvider();
+        final List<String> efforts = provider.reasoningEfforts();
+        if (efforts.isEmpty()) return;
+        final String[] labels = new String[efforts.size() + 1];
+        labels[0] = "не задавать";
+        int selected = 0;
+        for (int i = 0; i < efforts.size(); i++) {
+            labels[i + 1] = efforts.get(i);
+            if (efforts.get(i).equals(provider.reasoningEffort)) selected = i + 1;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("reasoning_effort")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    provider.reasoningEffort = which == 0 ? "" : efforts.get(which - 1);
+                    providerStore.update(provider);
+                    modelParamsDirty = false;
+                    updateSelectionButtons();
+                    applyModelParamsUi(provider);
+                    setStatus("reasoning_effort: "
+                            + (provider.reasoningEffort.isEmpty()
+                            ? "не задано" : provider.reasoningEffort));
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showTopKDialog() {
+        ProviderStore.Provider provider = activeProvider();
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(4), dp(20), dp(16));
+        TextInputLayout layout = field("top_k (целое число, 0 — не задавать)");
+        TextInputEditText input = input(layout, null);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setText(provider.topK > 0 ? String.valueOf(provider.topK) : "0");
+        form.addView(layout);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("top_k")
+                .setView(form)
+                .setPositiveButton("Сохранить", (dialog, which) -> {
+                    String raw = input.getText() == null ? "" : input.getText().toString().trim();
+                    int value;
+                    try {
+                        value = raw.isEmpty() ? 0 : Integer.parseInt(raw);
+                    } catch (Exception e) {
+                        toast("Введите целое число");
+                        return;
+                    }
+                    if (value < 0) {
+                        toast("top_k не может быть отрицательным");
+                        return;
+                    }
+                    provider.topK = value;
+                    providerStore.update(provider);
+                    modelParamsDirty = false;
+                    updateSelectionButtons();
+                    applyModelParamsUi(provider);
+                    setStatus("top_k: " + (value > 0 ? String.valueOf(value) : "не задан"));
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void saveModelParams() {
+        if (!modelParamsDirty) return;
+        providerStore.save();
+        modelParamsDirty = false;
+    }
+
+    private void refreshModelConfigIfNeeded() {
+        ProviderStore.Provider provider = activeProvider();
+        if (provider == null || !provider.hasKey()
+                || ProviderClient.apiModel(provider).isEmpty()
+                || ProviderClient.normalizeBaseUrl(provider.baseUrl).isEmpty()
+                || (provider.modelConfigChecked
+                && (provider.priceKnown || !ProviderClient.hasModelCatalog(provider)))
+                || modelConfigLoading) {
+            applyModelParamsUi(provider);
+            return;
+        }
+        final String requestedModel = ProviderClient.apiModel(provider);
+        modelConfigLoading = true;
+        modelConfigError = "";
+        applyModelParamsUi(provider);
+        executor.execute(() -> {
+            List<ProviderClient.ModelInfo> models;
+            try {
+                models = ProviderClient.listModelInfo(provider);
+            } catch (Exception e) {
+                final String message = ProviderClient.friendlyError(e, provider.name);
+                runOnUiThread(() -> {
+                    modelConfigLoading = false;
+                    modelConfigError = message;
+                    applyModelParamsUi(provider);
+                });
+                return;
+            }
+            ProviderClient.ModelInfo found = null;
+            for (ProviderClient.ModelInfo info : models) {
+                if (requestedModel.equals(info.id)) {
+                    found = info;
+                    break;
+                }
+            }
+            final ProviderClient.ModelInfo selected = found;
+            runOnUiThread(() -> {
+                modelConfigLoading = false;
+                modelConfigError = "";
+                if (providerStore.get(provider.id) == null) {
+                    applyModelParamsUi(activeProvider());
+                    return;
+                }
+                if (!requestedModel.equals(ProviderClient.apiModel(provider))) {
+                    applyModelParamsUi(provider);
+                    return;
+                }
+                if (selected != null) {
+                    provider.applyModelConfig(selected);
+                } else {
+                    provider.clearModelConfig(true);
+                }
+                providerStore.update(provider);
+                updateSelectionButtons();
+                applyModelParamsUi(provider);
+            });
+        });
+    }
+
     private void buildVoicePage(FrameLayout container) {
         LinearLayout content = newPage(container);
+        content.addView(muted("Модели STT/TTS выбираются из /models по типу transcription/speech. Голоса берутся из конфига модели или из встроенного списка провайдера; если ничего не найдено, можно ввести вручную."));
 
-        content.addView(sectionTitle("Ввод и вывод"));
-        MaterialCardView routeCard = card();
-        LinearLayout routeContent = cardContent(routeCard);
-        routeContent.addView(text("Приложение всегда использует активное устройство."));
-        routeContent.addView(muted("Если подключены Bluetooth-наушники с микрофоном, запись идёт с их микрофона, а ответ звучит в наушники. Если наушников нет — используется микрофон и динамик телефона. Отдельного переключателя нет."));
-        content.addView(routeCard);
+        content.addView(sectionTitle("Распознавание речи"));
+        MaterialCardView sttCard = card();
+        LinearLayout sttContent = cardContent(sttCard);
+
+        sttSourceButton = secondaryButton("Распознавание: Android");
+        sttSourceButton.setOnClickListener(v -> showSttSourceDialog());
+        sttContent.addView(sttSourceButton);
+
+        sttProviderModelButton = secondaryButton("Модель STT: не задана");
+        sttProviderModelButton.setOnClickListener(v -> showProviderSpeechModelDialog(true));
+        sttContent.addView(sttProviderModelButton);
+
+        offlineSpeechButton = secondaryButton("");
+        offlineSpeechButton.setOnClickListener(v -> {
+            boolean next = !prefs.getBoolean("speechOffline", false);
+            prefs.edit().putBoolean("speechOffline", next).apply();
+            updateInputButtons();
+        });
+        sttContent.addView(offlineSpeechButton);
+
+        speechRouteText = muted("");
+        sttContent.addView(speechRouteText);
+        sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или не настроено, используется Android SpeechRecognizer."));
+        content.addView(sttCard);
 
         content.addView(sectionTitle("Озвучивание ответов"));
         MaterialCardView ttsCard = card();
         LinearLayout ttsContent = cardContent(ttsCard);
+
+        ttsSourceButton = secondaryButton("Озвучивание: Android TTS");
+        ttsSourceButton.setOnClickListener(v -> showTtsSourceDialog());
+        ttsContent.addView(ttsSourceButton);
+
+        ttsProviderModelButton = secondaryButton("Модель TTS: не задана");
+        ttsProviderModelButton.setOnClickListener(v -> showProviderSpeechModelDialog(false));
+        ttsContent.addView(ttsProviderModelButton);
+
+        ttsProviderVoiceButton = secondaryButton("Голос TTS: не задан");
+        ttsProviderVoiceButton.setOnClickListener(v -> showProviderTtsVoiceDialog());
+        ttsContent.addView(ttsProviderVoiceButton);
 
         androidTtsGroup = new LinearLayout(this);
         androidTtsGroup.setOrientation(LinearLayout.VERTICAL);
@@ -438,66 +962,39 @@ public class SettingsActivity extends AppCompatActivity {
         androidTtsGroup.addView(ttsVoiceButton);
         ttsContent.addView(androidTtsGroup);
 
-        offlineSpeechButton = secondaryButton("");
-        offlineSpeechButton.setOnClickListener(v -> {
-            boolean next = !prefs.getBoolean("speechOffline", false);
-            prefs.edit().putBoolean("speechOffline", next).apply();
-            updateInputButtons();
-        });
-        ttsContent.addView(offlineSpeechButton);
-        ttsContent.addView(muted("Распознавание выполняет системный сервис Android на телефоне. Офлайн-режим работает, только если на устройстве установлен офлайн-пакет распознавания."));
-
-        addSlider(ttsContent, "Скорость речи", 0.5f, 1.5f, 0.05f,
+        Slider rateSlider = addSlider(ttsContent, "Скорость речи (Android)", 0.5f, 1.5f, 0.05f,
                 prefs.getFloat("ttsRate", 1.0f), 1, value -> {
                     prefs.edit().putFloat("ttsRate", value).apply();
                     if (tts != null) tts.setRate(value);
                 });
-        addSlider(ttsContent, "Высота голоса (Android)", 0.5f, 1.5f, 0.05f,
+        ttsRateBlock = (View) rateSlider.getParent();
+        Slider pitchSlider = addSlider(ttsContent, "Высота голоса (Android)", 0.5f, 1.5f, 0.05f,
                 prefs.getFloat("ttsPitch", 1.0f), 1, value -> {
                     if (tts != null) tts.setPitch(value);
                 });
+        ttsPitchBlock = (View) pitchSlider.getParent();
+
+        testVoiceWave = new AudioWaveView(this);
+        testVoiceWave.setWaveColor(ThemeManager.color(this, R.color.primary));
+        LinearLayout.LayoutParams waveParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+        waveParams.topMargin = dp(10);
+        waveParams.bottomMargin = dp(4);
+        ttsContent.addView(testVoiceWave, waveParams);
 
         testVoiceButton = secondaryButton("Проверить голос");
         testVoiceButton.setOnClickListener(v -> testVoice());
         ttsContent.addView(testVoiceButton);
-        ttsContent.addView(muted("Озвучивание идёт через системный TTS-движок. Нейросетевые голоса Google доступны, если они установлены на телефоне."));
+
+        ttsRouteText = muted("");
+        ttsContent.addView(ttsRouteText);
+        ttsContent.addView(muted("Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если сервер вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
         content.addView(ttsCard);
         updateInputButtons();
     }
 
-    private void buildConnectionPage(FrameLayout container) {
+    private void buildSystemPage(FrameLayout container) {
         LinearLayout content = newPage(container);
-        content.addView(sectionTitle("Подключение"));
-        MaterialCardView card = card();
-        LinearLayout cardContent = cardContent(card);
-
-        TextInputLayout urlLayout = field("Базовый URL OpenCode");
-        urlInput = input(urlLayout, null);
-        urlInput.setSingleLine(true);
-        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        urlInput.setText(prefs.getString("apiBaseUrl", OpenCodeClient.DEFAULT_BASE_URL));
-        cardContent.addView(urlLayout);
-
-        TextInputLayout tokenLayout = field("Ключ OpenCode");
-        tokenInput = input(tokenLayout, null);
-        tokenInput.setSingleLine(true);
-        tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        tokenInput.setText(prefs.getString("apiKey", ""));
-        cardContent.addView(tokenLayout);
-
-        checkButton = primaryButton("Проверить ключ");
-        checkButton.setOnClickListener(v -> checkConnection());
-        cardContent.addView(checkButton);
-
-        connectionText = new TextView(this);
-        connectionText.setText("Проверка ещё не выполнялась");
-        connectionText.setTextSize(13);
-        connectionText.setTextColor(ThemeManager.color(this, R.color.text_muted));
-        connectionText.setLineSpacing(dp(2), 1f);
-        connectionText.setPadding(0, dp(10), 0, 0);
-        cardContent.addView(connectionText);
-        cardContent.addView(muted("Ключ хранится только в приватных настройках телефона и отправляется напрямую в OpenCode. Компьютер, runtime, Whisper и Cloudflare-туннель больше не нужны."));
-        content.addView(card);
 
         content.addView(sectionTitle("Системная интеграция"));
         MaterialCardView roleCard = card();
@@ -562,6 +1059,13 @@ public class SettingsActivity extends AppCompatActivity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_ASSISTANT_ROLE) {
             updateRoleStatus();
+        } else if (requestCode == REQ_FILE_TREE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                int flags = data.getFlags();
+                FileTools.addRoot(this, data.getData(), flags);
+                refreshToolsList();
+                setStatus("Папка доступа добавлена");
+            }
         }
     }
 
@@ -570,16 +1074,30 @@ public class SettingsActivity extends AppCompatActivity {
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_LOCATION_PERMISSION) {
-            updateLocationPermissionUi();
-            boolean granted = false;
-            for (int result : grantResults) {
-                if (result == PackageManager.PERMISSION_GRANTED) {
-                    granted = true;
-                    break;
-                }
+            boolean granted = anyGranted(grantResults);
+            if (granted && !pendingToolId.isEmpty()) {
+                mcpManager.setEnabled(pendingToolId, true);
+                pendingToolId = "";
             }
+            refreshToolsList();
             setStatus(granted ? "Геоданные доступны" : "Геоданные: разрешение не выдано");
+        } else if (requestCode == REQ_FILE_PERMISSIONS) {
+            boolean granted = anyGranted(grantResults);
+            if (granted && !pendingToolId.isEmpty()) {
+                mcpManager.setEnabled(pendingToolId, true);
+                pendingToolId = "";
+            }
+            refreshToolsList();
+            setStatus(granted ? "Доступ к файлам разрешён" : "Файлы: разрешение не выдано");
         }
+    }
+
+    private boolean anyGranted(int[] grantResults) {
+        if (grantResults == null) return false;
+        for (int result : grantResults) {
+            if (result == PackageManager.PERMISSION_GRANTED) return true;
+        }
+        return false;
     }
 
     private void updateLocationPermissionUi() {
@@ -608,7 +1126,7 @@ public class SettingsActivity extends AppCompatActivity {
         loading.setPadding(0, dp(16), 0, dp(8));
         statsContainer.addView(loading);
         content.addView(statsContainer);
-        content.addView(muted("OpenCode Go — подписка; её точная стоимость не передаётся API. Здесь показано фактическое использование токенов и запросов."));
+        content.addView(muted("Стоимость — оценка по ценам каталога models.dev для выбранных моделей. Фактический счёт провайдера может отличаться."));
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -636,32 +1154,256 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void buildMcpPage(FrameLayout container) {
         LinearLayout content = newPage(container);
-        content.addView(sectionTitle("MCP-серверы"));
-        content.addView(muted("Встроенные инструменты работают сразу: погода, поиск в интернете, курсы валют и геоданные. Можно добавить свой MCP-сервер по HTTP (JSON-RPC)."));
-        locationStatusText = muted("");
-        content.addView(locationStatusText);
-        locationPermissionButton = secondaryButton("Разрешить геоданные");
-        locationPermissionButton.setOnClickListener(v -> requestPermissions(new String[]{
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.ACCESS_FINE_LOCATION
-        }, REQ_LOCATION_PERMISSION));
-        content.addView(locationPermissionButton);
-        updateLocationPermissionUi();
+
+        content.addView(sectionTitle("Инструменты"));
+        content.addView(muted("Встроенные функции телефона. Для некоторых инструментов нужно разрешение Android; оно запрашивается при включении."));
+        toolsContainer = new LinearLayout(this);
+        toolsContainer.setOrientation(LinearLayout.VERTICAL);
+        content.addView(toolsContainer);
+
+        content.addView(sectionTitle("MCP"));
+        content.addView(muted("Подключаемые MCP-серверы и готовые HTTP MCP. Погода, курсы и поиск работают сразу; свой сервер можно добавить по URL."));
         mcpContainer = new LinearLayout(this);
         mcpContainer.setOrientation(LinearLayout.VERTICAL);
         content.addView(mcpContainer);
+
         MaterialButton add = primaryButton("Добавить MCP-сервер");
         add.setIconResource(R.drawable.ic_add);
-        add.setOnClickListener(v -> showAddMcpDialog());
+        add.setOnClickListener(v -> showMcpPresetDialog());
         content.addView(add);
-        content.addView(muted("Быстрый тумблер включает или отключает сервер для следующих запросов. Удаление убирает сервер из списка."));
+        content.addView(muted("Тумблер включает инструмент или MCP для следующих запросов. Удаление убирает MCP-сервер из списка."));
+
+        content.addView(sectionTitle("Разрешения агента"));
+        content.addView(muted("Агент спрашивает подтверждение перед отправкой файла в чат и перед вызовом пользовательских MCP-инструментов. «Всегда» сохраняется на телефоне. Разрешения можно менять отдельно для каждого инструмента и MCP в карточках выше; destructive-действия всегда требуют подтверждения."));
+        MaterialButton resetPermissions = secondaryButton(
+                "Сбросить разрешения агента (" + PermissionManager.grantCount(this) + ")");
+        resetPermissions.setOnClickListener(v -> confirmResetAgentPermissions(resetPermissions));
+        content.addView(resetPermissions);
+
+        content.addView(sectionTitle("Журнал агента"));
+        content.addView(muted("Журнал хранит действия агента и решения по разрешениям. Его можно посмотреть и отправить."));
+        MaterialButton audit = secondaryButton("Открыть журнал агента");
+        audit.setOnClickListener(v -> startActivity(
+                new Intent(this, AuditLogActivity.class)));
+        content.addView(audit);
+
+        refreshToolsList();
         refreshMcpList();
+    }
+
+    private void confirmResetAgentPermissions(MaterialButton button) {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Сбросить разрешения агента?")
+                .setMessage("Сохранённые ответы «Всегда» будут удалены. При следующем действии агент снова спросит подтверждение.")
+                .setPositiveButton("Сбросить", (dialog, which) -> {
+                    PermissionManager.clearGrants(this);
+                    if (button != null) {
+                        button.setText("Сбросить разрешения агента (0)");
+                    }
+                    setStatus("Разрешения агента сброшены");
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void refreshToolsList() {
+        if (toolsContainer == null) return;
+        toolsContainer.removeAllViews();
+        for (final McpManager.Server server : mcpManager.list()) {
+            if (!server.isTool()) continue;
+            MaterialCardView card = card();
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setPadding(dp(15), dp(11), dp(15), dp(12));
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+
+            LinearLayout text = new LinearLayout(this);
+            text.setOrientation(LinearLayout.VERTICAL);
+            TextView name = new TextView(this);
+            name.setText(server.name);
+            name.setTextSize(15);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
+            name.setTextColor(ThemeManager.color(this, R.color.text));
+            text.addView(name);
+            final TextView sub = new TextView(this);
+            sub.setTextSize(11);
+            sub.setTextColor(ThemeManager.color(this, R.color.text_muted));
+            sub.setMaxLines(3);
+            sub.setPadding(0, dp(2), 0, 0);
+            text.addView(sub);
+            updateToolSubtitle(server, sub);
+            row.addView(text, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            SwitchMaterial toggle = new SwitchMaterial(this);
+            toggle.setChecked(server.enabled);
+            toggle.setContentDescription("Включить " + server.name);
+            toggle.setOnCheckedChangeListener((buttonView, checked) -> {
+                if (checked) {
+                    enableToolWithPermission(server, toggle, sub);
+                } else {
+                    mcpManager.setEnabled(server.id, false);
+                    updateToolSubtitle(server, sub);
+                    updateSelectionButtons();
+                    setStatus(server.name + ": выключен");
+                }
+            });
+            LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            toggleLp.leftMargin = dp(6);
+            row.addView(toggle, toggleLp);
+            content.addView(row);
+
+            if (McpManager.TYPE_LOCATION.equals(server.type)) {
+                locationStatusText = muted("");
+                content.addView(locationStatusText);
+                locationPermissionButton = secondaryButton("Разрешить геоданные");
+                locationPermissionButton.setOnClickListener(v -> requestPermissions(new String[]{
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                }, REQ_LOCATION_PERMISSION));
+                content.addView(locationPermissionButton);
+                updateLocationPermissionUi();
+            } else if (McpManager.TYPE_FILES.equals(server.type)) {
+                final MaterialButton roots = secondaryButton("");
+                updateFileRootsButton(roots);
+                roots.setOnClickListener(v -> showFileRootsDialog());
+                content.addView(roots);
+                content.addView(muted("Медиатека доступна после разрешения. Для документов добавь папку через системный выбор. Android не разрешает выбирать корень памяти или Download — выбирай Documents или подпапку. Для записи в списке должно быть «чтение и запись»; если указано «только чтение», удали папку и добавь заново."));
+            } else if (McpManager.TYPE_MUSIC.equals(server.type)) {
+                content.addView(muted("Громкость и кнопки play/pause, следующий/предыдущий трек. Для Яндекс Музыки можно открыть поиск по названию."));
+            } else if (McpManager.TYPE_ACTIONS.equals(server.type)) {
+                content.addView(muted("Открытие ссылок и приложений, будильник, таймер, «Поделиться», локальные уведомления, состояние батареи и сети, текущее время, события календаря и напоминания. Действия требуют подтверждения, статус батареи/сети и текущее время — нет."));
+            }
+
+            addAgentPermissionRow(content, server);
+            card.addView(content, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            toolsContainer.addView(card);
+        }
+        updateSelectionButtons();
+    }
+
+    private void updateToolSubtitle(McpManager.Server server, TextView sub) {
+        String kind;
+        if (McpManager.TYPE_LOCATION.equals(server.type)) kind = "геолокация";
+        else if (McpManager.TYPE_FILES.equals(server.type)) kind = "файлы и поиск";
+        else if (McpManager.TYPE_ACTIONS.equals(server.type)) kind = "действия";
+        else kind = "музыка";
+        sub.setText(kind + (server.enabled ? " · включён" : " · выключен")
+                + (server.description == null || server.description.isEmpty()
+                ? "" : " · " + server.description));
+    }
+
+    private void updateFileRootsButton(MaterialButton button) {
+        if (button == null) return;
+        int count = FileTools.roots(this).size();
+        button.setText("Папки доступа: " + count);
+    }
+
+    private void enableToolWithPermission(McpManager.Server server,
+                                          SwitchMaterial toggle, TextView sub) {
+        if (McpManager.TYPE_LOCATION.equals(server.type) && !locationPermissionGranted()) {
+            pendingToolId = server.id;
+            toggle.setChecked(false);
+            requestPermissions(new String[]{
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+            }, REQ_LOCATION_PERMISSION);
+            return;
+        }
+        if (McpManager.TYPE_FILES.equals(server.type) && !filePermissionGranted()) {
+            pendingToolId = server.id;
+            toggle.setChecked(false);
+            requestFilePermissions();
+            return;
+        }
+        mcpManager.setEnabled(server.id, true);
+        updateToolSubtitle(server, sub);
+        updateSelectionButtons();
+        setStatus(server.name + ": включён");
+    }
+
+    private boolean locationPermissionGranted() {
+        return checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean filePermissionGranted() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)
+                    == PackageManager.PERMISSION_GRANTED
+                    || checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
+                    == PackageManager.PERMISSION_GRANTED
+                    || checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestFilePermissions() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[]{
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_AUDIO
+            }, REQ_FILE_PERMISSIONS);
+        } else {
+            requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE},
+                    REQ_FILE_PERMISSIONS);
+        }
+    }
+
+    private void showFileRootsDialog() {
+        final List<String> roots = FileTools.roots(this);
+        List<String> labels = new ArrayList<>();
+        for (String root : roots) {
+            String access = FileTools.rootAccess(this, root);
+            labels.add(android.net.Uri.decode(root) + " · " + access
+                    + ("только чтение".equals(access)
+                    ? " — удалите и добавьте заново с записью" : ""));
+        }
+        labels.add("Добавить папку…");
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Папки доступа")
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which >= roots.size()) {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        try {
+                            startActivityForResult(intent, REQ_FILE_TREE);
+                        } catch (Exception e) {
+                            toast("Не удалось открыть выбор папки");
+                        }
+                        return;
+                    }
+                    new MaterialAlertDialogBuilder(this)
+                            .setTitle("Удалить папку?")
+                            .setMessage(labels.get(which))
+                            .setPositiveButton("Удалить", (d, w) -> {
+                                FileTools.removeRoot(this, roots.get(which));
+                                refreshToolsList();
+                            })
+                            .setNegativeButton("Отмена", null)
+                            .show();
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
     }
 
     private void refreshMcpList() {
         if (mcpContainer == null) return;
         mcpContainer.removeAllViews();
         for (final McpManager.Server server : mcpManager.list()) {
+            if (server.isTool()) continue;
             MaterialCardView card = card();
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -677,7 +1419,7 @@ public class SettingsActivity extends AppCompatActivity {
             name.setTextColor(ThemeManager.color(this, R.color.text));
             text.addView(name);
             TextView sub = new TextView(this);
-            String kind = server.isBuiltin() ? "встроенный" : "HTTP MCP";
+            String kind = server.isBuiltin() ? "готовый MCP" : "HTTP MCP";
             sub.setText(kind + (server.enabled ? " · включён" : " · выключен")
                     + (server.description == null || server.description.isEmpty()
                     ? "" : " · " + server.description));
@@ -710,14 +1452,197 @@ public class SettingsActivity extends AppCompatActivity {
             delete.setOnClickListener(v -> confirmDeleteMcp(server));
             row.addView(delete, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
-            card.addView(row, new LinearLayout.LayoutParams(
+            LinearLayout cardContent = new LinearLayout(this);
+            cardContent.setOrientation(LinearLayout.VERTICAL);
+            cardContent.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            addAgentPermissionRow(cardContent, server);
+            card.addView(cardContent, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             mcpContainer.addView(card);
         }
         updateSelectionButtons();
     }
 
+    private void addAgentPermissionRow(LinearLayout parent, McpManager.Server server) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(15), 0, dp(8), dp(11));
+
+        TextView label = new TextView(this);
+        label.setText(permissionSummary(server));
+        label.setTextSize(11);
+        label.setMaxLines(3);
+        label.setLineSpacing(dp(1), 1f);
+        String policy = PermissionManager.policyFor(this,
+                PermissionManager.serverKey(server.id));
+        int color = PermissionManager.POLICY_DENY.equals(policy)
+                ? R.color.error
+                : PermissionManager.POLICY_ALLOW.equals(policy)
+                ? R.color.primary : R.color.text_muted;
+        label.setTextColor(ThemeManager.color(this, color));
+        row.addView(label, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView edit = new TextView(this);
+        edit.setText("Изменить");
+        edit.setTextSize(12);
+        edit.setTypeface(Typeface.DEFAULT_BOLD);
+        edit.setTextColor(ThemeManager.color(this, R.color.primary));
+        edit.setPadding(dp(8), dp(4), dp(4), dp(4));
+        edit.setOnClickListener(v -> showAgentPermissionDialog(server));
+        row.addView(edit);
+        parent.addView(row);
+    }
+
+    private String permissionSummary(McpManager.Server server) {
+        String policy = PermissionManager.policyFor(this,
+                PermissionManager.serverKey(server.id));
+        String behavior;
+        if (PermissionManager.POLICY_ALLOW.equals(policy)) {
+            behavior = "разрешать автоматически";
+        } else if (PermissionManager.POLICY_ASK.equals(policy)) {
+            behavior = "спрашивать подтверждение";
+        } else if (PermissionManager.POLICY_DENY.equals(policy)) {
+            behavior = "запрещать";
+        } else {
+            behavior = defaultBehaviorForServer(server);
+        }
+        StringBuilder text = new StringBuilder("Права агента: ").append(behavior);
+        if (!PermissionManager.POLICY_DENY.equals(policy)
+                && !PermissionManager.POLICY_ALLOW.equals(policy)) {
+            int grants = PermissionManager.grantCountForServer(this, server.id);
+            if (grants > 0) {
+                text.append(" · «Всегда» без вопроса: ").append(grants);
+            }
+        }
+        return text.toString();
+    }
+
+    private String defaultBehaviorForServer(McpManager.Server server) {
+        if (McpManager.TYPE_FILES.equals(server.type)) {
+            return "по риску: чтение автоматически; создание, изменение и удаление — с подтверждением";
+        }
+        if (McpManager.TYPE_ACTIONS.equals(server.type)) {
+            return "по риску: батарея и сеть автоматически, действия — с подтверждением";
+        }
+        if (McpManager.TYPE_LOCATION.equals(server.type)
+                || McpManager.TYPE_WEATHER.equals(server.type)
+                || McpManager.TYPE_SEARCH.equals(server.type)
+                || McpManager.TYPE_CURRENCY.equals(server.type)
+                || McpManager.TYPE_MUSIC.equals(server.type)) {
+            return "автоматически";
+        }
+        return "с подтверждением";
+    }
+
+    private void showAgentPermissionDialog(McpManager.Server server) {
+        String key = PermissionManager.serverKey(server.id);
+        String current = PermissionManager.policyFor(this, key);
+        int grants = PermissionManager.grantCountForServer(this, server.id);
+        List<String> labels = new ArrayList<>();
+        labels.add(markCurrent(0, current, "По умолчанию · "
+                + defaultBehaviorForServer(server)));
+        labels.add(markCurrent(1, current, "Разрешать автоматически"));
+        labels.add(markCurrent(2, current, "Спрашивать подтверждение"));
+        labels.add(markCurrent(3, current, "Запрещать"));
+        if (grants > 0) {
+            labels.add("Сбросить «Всегда» (" + grants + ")");
+        }
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Права агента · " + server.name)
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which == 0) {
+                        PermissionManager.setPolicy(this, key,
+                                PermissionManager.POLICY_DEFAULT);
+                    } else if (which == 1) {
+                        PermissionManager.setPolicy(this, key,
+                                PermissionManager.POLICY_ALLOW);
+                    } else if (which == 2) {
+                        PermissionManager.setPolicy(this, key,
+                                PermissionManager.POLICY_ASK);
+                    } else if (which == 3) {
+                        PermissionManager.setPolicy(this, key,
+                                PermissionManager.POLICY_DENY);
+                    } else if (which == 4) {
+                        PermissionManager.clearGrantsForServer(this, server.id);
+                    }
+                    dialog.dismiss();
+                    refreshToolsList();
+                    refreshMcpList();
+                    setStatus(server.name + ": права обновлены");
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private String markCurrent(int index, String policy, String label) {
+        int current = 0;
+        if (PermissionManager.POLICY_ALLOW.equals(policy)) current = 1;
+        else if (PermissionManager.POLICY_ASK.equals(policy)) current = 2;
+        else if (PermissionManager.POLICY_DENY.equals(policy)) current = 3;
+        return (index == current ? "✓ " : "   ") + label;
+    }
+
+    private void showMcpPresetDialog() {
+        String[] items = {
+                "Exa Web Search · готовый удалённый MCP",
+                "Google Drive · официальный MCP (OAuth, preview)",
+                "Яндекс Музыка · почему нет MCP",
+                "Свой HTTP MCP"
+        };
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Добавить MCP")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        McpManager.Server server = new McpManager.Server();
+                        server.id = "mcp_exa_" + System.currentTimeMillis();
+                        server.name = "Exa Web Search";
+                        server.type = McpManager.TYPE_HTTP;
+                        server.url = "https://mcp.exa.ai/mcp";
+                        server.description = "Готовый удалённый поиск Exa (без ключа, с лимитами).";
+                        server.enabled = true;
+                        mcpManager.add(server);
+                        refreshMcpList();
+                        setStatus("Exa Web Search добавлен");
+                    } else if (which == 1) {
+                        new MaterialAlertDialogBuilder(this)
+                                .setTitle("Google Drive MCP")
+                                .setMessage("Официальный сервер: https://drivemcp.googleapis.com/mcp/v1\n\n"
+                                        + "Он требует OAuth 2.0 и Google Workspace Developer Preview. "
+                                        + "Текущий MCP-клиент поддерживает только Bearer-токен, поэтому "
+                                        + "готовый OAuth-вход здесь пока недоступен. Можно добавить сервер "
+                                        + "вручную, если получить OAuth access token в Google Cloud.")
+                                .setPositiveButton("Добавить вручную", (d, w) ->
+                                        showAddMcpDialog("Google Drive",
+                                                "https://drivemcp.googleapis.com/mcp/v1"))
+                                .setNegativeButton("Закрыть", null)
+                                .show();
+                    } else if (which == 2) {
+                        new MaterialAlertDialogBuilder(this)
+                                .setTitle("Яндекс Музыка")
+                                .setMessage("Готового удалённого MCP для управления приложением Яндекс Музыки на Android нет. "
+                                        + "Существующие MCP-серверы работают локально через stdio/macOS и не управляют "
+                                        + "Android-приложением. В приложении добавлены стандартные Android-кнопки "
+                                        + "play/pause, next/previous и громкость, а также открытие поиска в Яндекс Музыке "
+                                        + "через инструмент «Управление музыкой».")
+                                .setNegativeButton("Понятно", null)
+                                .show();
+                    } else {
+                        showAddMcpDialog(null, null);
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
     private void showAddMcpDialog() {
+        showAddMcpDialog(null, null);
+    }
+
+    private void showAddMcpDialog(String presetName, String presetUrl) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(20), dp(4), dp(20), dp(16));
@@ -726,6 +1651,7 @@ public class SettingsActivity extends AppCompatActivity {
         TextInputEditText nameInput = input(nameLayout, null);
         nameInput.setSingleLine(true);
         nameInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        if (presetName != null) nameInput.setText(presetName);
         form.addView(nameLayout);
 
         TextInputLayout urlLayout = field("URL MCP-сервера");
@@ -733,9 +1659,10 @@ public class SettingsActivity extends AppCompatActivity {
         urlInput.setSingleLine(true);
         urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         urlInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        if (presetUrl != null) urlInput.setText(presetUrl);
         form.addView(urlLayout);
 
-        TextInputLayout tokenLayout = field("Токен (необязательно)");
+        TextInputLayout tokenLayout = field("Токен / OAuth access token (необязательно)");
         TextInputEditText tokenInput = input(tokenLayout, null);
         tokenInput.setSingleLine(true);
         tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -889,6 +1816,8 @@ public class SettingsActivity extends AppCompatActivity {
         card.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.setOnClickListener(v -> {
+            if (id.equals(ThemeManager.current(this))) return;
+            pendingTabScrollX = tabLayout == null ? -1 : tabLayout.getScrollX();
             prefs.edit().putString(ThemeManager.KEY, id).apply();
             recreate();
         });
@@ -912,6 +1841,7 @@ public class SettingsActivity extends AppCompatActivity {
             int tools = json.optInt("toolCalls", 0);
             int sessions = json.optInt("sessions", 0);
             double minutes = json.optDouble("voiceMinutes", 0);
+            double cost = json.optDouble("costUsd", 0);
 
             statsContainer.removeAllViews();
             statsContainer.addView(metricRow(
@@ -920,7 +1850,9 @@ public class SettingsActivity extends AppCompatActivity {
             ));
             statsContainer.addView(metricRow(
                     metricCard("Токены", compactNumber(total),
-                            "prompt " + compactNumber(prompt) + " · completion " + compactNumber(completion),
+                            "prompt " + compactNumber(prompt) + " · completion "
+                                    + compactNumber(completion)
+                                    + (cost > 0 ? " · ≈ " + formatCost(cost) : ""),
                             ThemeManager.color(this, R.color.primary)),
                     metricCard("Голос", String.format(Locale.getDefault(), "%.1f мин", minutes),
                             "аудио: " + String.format(Locale.getDefault(), "%.0f с", json.optDouble("audioSeconds", 0)),
@@ -959,8 +1891,11 @@ public class SettingsActivity extends AppCompatActivity {
                     model.setTextColor(ThemeManager.color(this, R.color.text));
                     model.setPadding(0, dp(7), 0, dp(2));
                     modelsContent.addView(model);
+                    double modelCost = item.optDouble("costUsd", 0);
                     modelsContent.addView(statBar(
-                            item.optInt("requests", 0) + " запросов · " + compactNumber(item.optLong("totalTokens", 0)) + " токенов",
+                            item.optInt("requests", 0) + " запросов · "
+                                    + compactNumber(item.optLong("totalTokens", 0)) + " токенов"
+                                    + (modelCost > 0 ? " · ≈ " + formatCost(modelCost) : ""),
                             item.optLong("totalTokens", 0), maxTokens,
                             ThemeManager.color(this, R.color.primary)));
                 }
@@ -1068,6 +2003,14 @@ public class SettingsActivity extends AppCompatActivity {
             return String.format(Locale.getDefault(), "%.1fK", value / 1000.0);
         }
         return String.format(Locale.getDefault(), "%.1fM", value / 1_000_000.0);
+    }
+
+    private String formatCost(double usd) {
+        if (usd <= 0) return "$0";
+        if (usd < 0.0001) return "<$0.0001";
+        if (usd < 0.01) return String.format(Locale.US, "$%.4f", usd);
+        if (usd < 1) return String.format(Locale.US, "$%.3f", usd);
+        return String.format(Locale.US, "$%.2f", usd);
     }
 
     private void confirmResetStats() {
@@ -1279,11 +2222,57 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void updateSelectionButtons() {
         if (providerButton == null) return;
-        providerButton.setText("Провайдер: OpenCode Go");
-        modelButton.setText("Модель: " + OpenCodeClient.displayModel(selectedModel));
-        if (mcpManager != null) {
-            mcpButton.setText("MCP: " + mcpManager.enabledCount() + " включено");
+        ProviderStore.Provider provider = activeProvider();
+        providerButton.setText("Провайдер: " + provider.name);
+        if (providerEditButton != null) {
+            providerEditButton.setText("Настроить провайдера");
         }
+        modelButton.setText("Модель: " + ProviderClient.displayModel(provider));
+        updateRoleButtons();
+        updateConnectionProviderText(provider);
+        updateInputButtons();
+        applyModelParamsUi(provider);
+    }
+
+    private void updateRoleButtons() {
+        if (roleExploreButton != null) {
+            roleExploreButton.setText("Помощник explore: "
+                    + roleModelLabel(AgentRoleStore.ROLE_EXPLORE));
+        }
+        if (roleWriterButton != null) {
+            roleWriterButton.setText("Помощник writer: "
+                    + roleModelLabel(AgentRoleStore.ROLE_WRITER));
+        }
+    }
+
+    private String roleModelLabel(String role) {
+        AgentRoleStore.RoleModel roleModel = AgentRoleStore.get(this, role);
+        if (roleModel == null) return "как у агента";
+        AgentRoleStore.ModelConfig config = roleModel.pick();
+        if (config == null) return "как у агента";
+        ProviderStore.Provider provider = providerStore.get(config.providerId);
+        String suffix = provider == null ? "" : " · " + provider.name;
+        return (roleModel.auto ? "авто: " : "") + config.model + suffix;
+    }
+
+    private ProviderStore.Provider activeProvider() {
+        return providerStore == null ? new ProviderStore(this).active() : providerStore.active();
+    }
+
+    private void loadConnectionInputs() {
+        if (urlInput == null || tokenInput == null) return;
+        ProviderStore.Provider provider = activeProvider();
+        urlInput.setText(provider.baseUrl);
+        tokenInput.setText(provider.key);
+        if (connectionProviderText != null) {
+            updateConnectionProviderText(provider);
+        }
+    }
+
+    private void updateConnectionProviderText(ProviderStore.Provider provider) {
+        if (connectionProviderText == null) return;
+        connectionProviderText.setText("Активный провайдер: " + provider.name + "\n"
+                + "Модель: " + ProviderClient.displayModel(provider));
     }
 
     private void updateTtsButtons() {
@@ -1296,11 +2285,29 @@ public class SettingsActivity extends AppCompatActivity {
             ttsVoiceButton.setText("Android-голос: " + tts.getVoiceLabel());
         }
         updateInputButtons();
+        updateTestVoiceUi(tts != null && tts.isSpeaking());
     }
 
     private void testVoice() {
-        String phrase = "Проверка голоса. Это тестовая фраза.";
-        if (tts != null) tts.speak(phrase);
+        if (tts == null) return;
+        if (tts.isSpeaking()) {
+            tts.stop();
+            updateTestVoiceUi(false);
+            setStatus("Озвучка остановлена");
+            return;
+        }
+        tts.speak("Проверка голоса. Это тестовая фраза.");
+        updateTestVoiceUi(true);
+        setStatus("Озвучивание...");
+    }
+
+    private void updateTestVoiceUi(boolean speaking) {
+        if (testVoiceButton != null) {
+            testVoiceButton.setText(speaking ? "Остановить озвучку" : "Проверить голос");
+        }
+        if (testVoiceWave != null) {
+            testVoiceWave.setActive(speaking);
+        }
     }
 
     private void showTtsEngineDialog() {
@@ -1355,110 +2362,788 @@ public class SettingsActivity extends AppCompatActivity {
                 .show();
     }
 
-    private void saveConnection() {
-        if (urlInput == null || tokenInput == null) return;
-        prefs.edit()
-                .putString("apiBaseUrl", urlInput.getText() == null ? "" : urlInput.getText().toString().trim())
-                .putString("apiKey", tokenInput.getText() == null ? "" : tokenInput.getText().toString().trim())
-                .apply();
+    private void showSttSourceDialog() {
+        ProviderStore.Provider provider = activeProvider();
+        String[] labels = {"Android SpeechRecognizer", provider.name};
+        int selected = provider.supportsStt ? 1 : 0;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Источник распознавания")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    provider.supportsStt = which == 1;
+                    if (provider.supportsStt
+                            && (provider.sttModel == null || provider.sttModel.trim().isEmpty())) {
+                        String presetModel = ProviderPresets.find(provider.presetId).sttModel;
+                        if (!presetModel.isEmpty()) provider.sttModel = presetModel;
+                    }
+                    providerStore.update(provider);
+                    updateInputButtons();
+                    setStatus("Распознавание: "
+                            + (provider.supportsStt ? provider.name : "Android"));
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
-    private String normalizeBaseUrl() {
-        if (urlInput == null) return OpenCodeClient.DEFAULT_BASE_URL;
-        return OpenCodeClient.normalizeBaseUrl(
+    private void showTtsSourceDialog() {
+        ProviderStore.Provider provider = activeProvider();
+        String[] labels = {"Android TTS", provider.name};
+        int selected = provider.supportsTts ? 1 : 0;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Источник озвучивания")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    provider.supportsTts = which == 1;
+                    ProviderPresets.Preset preset = ProviderPresets.find(provider.presetId);
+                    if (provider.supportsTts) {
+                        if (provider.ttsModel == null || provider.ttsModel.trim().isEmpty()) {
+                            provider.ttsModel = preset.ttsModel;
+                        }
+                        if (provider.ttsVoice == null || provider.ttsVoice.trim().isEmpty()) {
+                            provider.ttsVoice = preset.ttsVoice;
+                        }
+                    }
+                    providerStore.update(provider);
+                    updateInputButtons();
+                    updateTtsButtons();
+                    setStatus("Озвучивание: "
+                            + (provider.supportsTts ? provider.name : "Android TTS"));
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showProviderSpeechModelDialog(boolean stt) {
+        ProviderStore.Provider provider = activeProvider();
+        if (!provider.hasKey() || ProviderClient.normalizeBaseUrl(provider.baseUrl).isEmpty()) {
+            showManualSpeechModelDialog(provider, stt);
+            return;
+        }
+        setStatus("Загружаю модели " + (stt ? "STT" : "TTS") + "...");
+        executor.execute(() -> {
+            try {
+                List<ProviderClient.ModelInfo> models =
+                        ProviderClient.listSpeechModels(provider, stt);
+                runOnUiThread(() -> {
+                    if (models.isEmpty()) {
+                        setStatus("Провайдер не сообщает " + (stt ? "STT" : "TTS") + "-модели");
+                        showManualSpeechModelDialog(provider, stt);
+                        return;
+                    }
+                    List<String> items = new ArrayList<>();
+                    int selected = -1;
+                    String current = stt ? provider.sttModel : provider.ttsModel;
+                    for (int i = 0; i < models.size(); i++) {
+                        ProviderClient.ModelInfo info = models.get(i);
+                        items.add(info.name == null || info.name.isEmpty()
+                                || info.name.equals(info.id)
+                                ? info.id : info.id + " · " + info.name);
+                        if (info.id.equals(current)) selected = i;
+                    }
+                    items.add("Ввести вручную…");
+                    new MaterialAlertDialogBuilder(this)
+                            .setTitle((stt ? "Модели STT" : "Модели TTS") + " · " + provider.name)
+                            .setSingleChoiceItems(items.toArray(new String[0]), selected,
+                                    (dialog, which) -> {
+                                        dialog.dismiss();
+                                        if (which >= models.size()) {
+                                            showManualSpeechModelDialog(provider, stt);
+                                            return;
+                                        }
+                                        String value = models.get(which).id;
+                                        if (stt) {
+                                            provider.sttModel = value;
+                                        } else {
+                                            provider.ttsModel = value;
+                                        }
+                                        providerStore.update(provider);
+                                        updateInputButtons();
+                                        setStatus((stt ? "Модель STT: " : "Модель TTS: ") + value);
+                                    })
+                            .setNegativeButton("Отмена", null)
+                            .show();
+                });
+            } catch (Exception e) {
+                String message = ProviderClient.friendlyError(e, provider.name);
+                runOnUiThread(() -> {
+                    setStatus("Ошибка: " + message);
+                    showManualSpeechModelDialog(provider, stt);
+                });
+            }
+        });
+    }
+
+    private void showManualSpeechModelDialog(ProviderStore.Provider provider, boolean stt) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(4), dp(20), dp(16));
+        TextInputLayout layout = field(stt ? "Модель STT" : "Модель TTS");
+        TextInputEditText input = input(layout, null);
+        input.setSingleLine(true);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setText(stt ? provider.sttModel : provider.ttsModel);
+        form.addView(layout);
+        form.addView(muted(stt
+                ? "Например whisper-1 или gpt-4o-transcribe для OpenAI."
+                : "Например gpt-4o-mini-tts или tts-1 для OpenAI."));
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(stt ? "Модель распознавания" : "Модель озвучивания")
+                .setView(form)
+                .setPositiveButton("Сохранить", (dialog, which) -> {
+                    String value = input.getText() == null
+                            ? "" : input.getText().toString().trim();
+                    if (stt) {
+                        provider.sttModel = value;
+                    } else {
+                        provider.ttsModel = value;
+                    }
+                    providerStore.update(provider);
+                    updateInputButtons();
+                    setStatus((stt ? "Модель STT: " : "Модель TTS: ")
+                            + (value.isEmpty() ? "не задана" : value));
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showProviderTtsVoiceDialog() {
+        ProviderStore.Provider provider = activeProvider();
+        List<String> known = ProviderPresets.ttsVoices(provider.presetId);
+        if (!known.isEmpty()) {
+            showTtsVoiceChoiceDialog(provider, known);
+            return;
+        }
+        if (!provider.hasKey() || ProviderClient.normalizeBaseUrl(provider.baseUrl).isEmpty()
+                || provider.ttsModel == null || provider.ttsModel.trim().isEmpty()) {
+            showManualTtsVoiceDialog(provider);
+            return;
+        }
+        setStatus("Загружаю голоса TTS...");
+        executor.execute(() -> {
+            try {
+                List<String> voices = new ArrayList<>();
+                for (ProviderClient.ModelInfo info : ProviderClient.listModelInfo(provider)) {
+                    if (provider.ttsModel.equals(info.id)) {
+                        voices.addAll(info.voices);
+                        break;
+                    }
+                }
+                runOnUiThread(() -> {
+                    if (voices.isEmpty()) {
+                        setStatus("Провайдер не сообщает голоса TTS");
+                        showManualTtsVoiceDialog(provider);
+                    } else {
+                        showTtsVoiceChoiceDialog(provider, voices);
+                    }
+                });
+            } catch (Exception e) {
+                String message = ProviderClient.friendlyError(e, provider.name);
+                runOnUiThread(() -> {
+                    setStatus("Ошибка: " + message);
+                    showManualTtsVoiceDialog(provider);
+                });
+            }
+        });
+    }
+
+    private void showTtsVoiceChoiceDialog(ProviderStore.Provider provider, List<String> voices) {
+        List<String> items = new ArrayList<>(voices);
+        items.add("Ввести вручную…");
+        int selected = voices.indexOf(provider.ttsVoice);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Голос TTS · " + provider.name)
+                .setSingleChoiceItems(items.toArray(new String[0]), selected,
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            if (which >= voices.size()) {
+                                showManualTtsVoiceDialog(provider);
+                                return;
+                            }
+                            provider.ttsVoice = voices.get(which);
+                            providerStore.update(provider);
+                            updateInputButtons();
+                            setStatus("Голос TTS: " + provider.ttsVoice);
+                        })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showManualTtsVoiceDialog(ProviderStore.Provider provider) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(4), dp(20), dp(16));
+        TextInputLayout layout = field("Голос TTS");
+        TextInputEditText input = input(layout, null);
+        input.setSingleLine(true);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setText(provider.ttsVoice);
+        form.addView(layout);
+        form.addView(muted("Например alloy, marin или cedar для OpenAI."));
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Голос озвучивания")
+                .setView(form)
+                .setPositiveButton("Сохранить", (dialog, which) -> {
+                    String value = input.getText() == null
+                            ? "" : input.getText().toString().trim();
+                    provider.ttsVoice = value;
+                    providerStore.update(provider);
+                    updateInputButtons();
+                    setStatus("Голос TTS: " + (value.isEmpty() ? "не задан" : value));
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private ProviderStore.Provider saveConnection() {
+        ProviderStore.Provider provider = activeProvider();
+        if (urlInput == null || tokenInput == null) return provider;
+        String base = ProviderClient.normalizeBaseUrl(
                 urlInput.getText() == null ? "" : urlInput.getText().toString());
-    }
-
-    private String apiKey() {
-        return tokenInput == null || tokenInput.getText() == null
-                ? prefs.getString("apiKey", "").trim()
-                : tokenInput.getText().toString().trim();
+        String key = tokenInput.getText() == null ? "" : tokenInput.getText().toString().trim();
+        boolean baseChanged = !base.equals(provider.baseUrl == null ? "" : provider.baseUrl);
+        if (baseChanged || !key.equals(provider.key == null ? "" : provider.key)) {
+            provider.baseUrl = base;
+            provider.key = key;
+            if (baseChanged) provider.clearModelConfig(false);
+            providerStore.update(provider);
+        }
+        return provider;
     }
 
     private void checkConnection() {
-        saveConnection();
-        String key = apiKey();
+        ProviderStore.Provider provider = saveConnection();
+        String key = provider.key == null ? "" : provider.key.trim();
         if (key.isEmpty()) {
-            setStatus("Укажите ключ OpenCode");
+            setStatus("Укажите ключ " + provider.name);
             if (connectionText != null) connectionText.setText("Ключ не указан");
+            return;
+        }
+        if (ProviderClient.normalizeBaseUrl(provider.baseUrl).isEmpty()) {
+            setStatus("Укажите base URL " + provider.name);
             return;
         }
         checkingConnection = true;
         setStatus("Проверяю ключ...");
         if (connectionText != null) connectionText.setText("Проверяю...");
-        final String base = normalizeBaseUrl();
         executor.execute(() -> {
             try {
-                List<String> models = OpenCodeClient.listModels(key, base);
+                List<ProviderClient.ModelInfo> models = ProviderClient.listModelInfo(provider);
+                ProviderClient.ModelInfo current = findModelInfo(models,
+                        ProviderClient.apiModel(provider));
                 runOnUiThread(() -> {
                     checkingConnection = false;
-                    if (connectionText != null) {
-                        connectionText.setText("OpenCode доступен\n"
-                                + "Моделей: " + models.size() + "\n"
-                                + "Текущая: " + OpenCodeClient.displayModel(selectedModel));
+                    if (current != null) {
+                        provider.applyModelConfig(current);
+                    } else if (!ProviderClient.apiModel(provider).isEmpty()) {
+                        provider.clearModelConfig(true);
                     }
-                    setStatus("Онлайн · OpenCode");
+                    providerStore.update(provider);
+                    updateSelectionButtons();
+                    applyModelParamsUi(provider);
+                    if (connectionText != null) {
+                        String summary = provider.name + " доступен\n"
+                                + "Моделей: " + models.size() + "\n"
+                                + "Текущая: " + ProviderClient.displayModel(provider);
+                        if (current != null && current.configKnown) {
+                            summary += "\nПараметры: " + capabilitySummary(current);
+                        } else if (current != null) {
+                            summary += "\nПровайдер не сообщает параметры модели";
+                        }
+                        connectionText.setText(summary);
+                    }
+                    setStatus("Онлайн · " + provider.name);
                 });
             } catch (Exception e) {
+                String message = ProviderClient.friendlyError(e, provider.name);
                 runOnUiThread(() -> {
                     checkingConnection = false;
                     if (connectionText != null) {
-                        connectionText.setText("Не удалось проверить ключ\n"
-                                + OpenCodeClient.friendlyError(e));
+                        connectionText.setText("Не удалось проверить ключ\n" + message);
                     }
-                    setStatus("Ошибка: " + OpenCodeClient.friendlyError(e));
+                    setStatus("Ошибка: " + message);
                 });
             }
         });
     }
 
-    private void fetchDirectModels() {
-        saveConnection();
-        final String key = apiKey();
+    private void showRoleModelDialog(String role) {
+        ProviderStore.Provider provider = saveConnection();
+        String key = provider.key == null ? "" : provider.key.trim();
         if (key.isEmpty()) {
-            setStatus("Сначала укажите ключ OpenCode на вкладке «Связь»");
+            setStatus("Сначала укажите ключ провайдера в блоке «Подключение»");
             return;
         }
         setStatus("Загружаю модели...");
-        final String base = normalizeBaseUrl();
         executor.execute(() -> {
             try {
-                final List<String> models = OpenCodeClient.listModels(key, base);
+                final List<ProviderClient.ModelInfo> infos =
+                        ProviderClient.listModelInfo(provider);
                 runOnUiThread(() -> {
-                    if (models.isEmpty()) {
-                        setStatus("OpenCode не вернул модели");
-                        return;
-                    }
-                    String[] labels = new String[models.size()];
-                    int selected = 0;
-                    String current = OpenCodeClient.displayModel(selectedModel);
-                    for (int i = 0; i < models.size(); i++) {
-                        labels[i] = models.get(i);
-                        if (models.get(i).equals(current)) selected = i;
-                    }
-                    final int initial = selected;
-                    new MaterialAlertDialogBuilder(this)
-                            .setTitle("Модель OpenCode")
-                            .setSingleChoiceItems(labels, initial, (dialog, which) -> {
-                                selectedModel = models.get(which);
-                                prefs.edit().putString("model", selectedModel).apply();
-                                updateSelectionButtons();
-                                setStatus("Модель: " + selectedModel);
-                                dialog.dismiss();
-                            })
-                            .setNegativeButton("Отмена", null)
-                            .show();
+                    if (isFinishing() || isDestroyed()) return;
+                    showRoleModelChooser(role, provider, infos);
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> setStatus("Ошибка: " + OpenCodeClient.friendlyError(e)));
+                String message = ProviderClient.friendlyError(e, provider.name);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    setStatus("Ошибка: " + message);
+                    showManualRoleModelDialog(role, provider.id);
+                });
             }
         });
     }
 
+    private void showRoleModelChooser(String role, ProviderStore.Provider provider,
+                                      List<ProviderClient.ModelInfo> infos) {
+        List<ProviderClient.ModelInfo> models = new ArrayList<>();
+        for (ProviderClient.ModelInfo info : infos) {
+            String type = info.type == null ? "" : info.type.toLowerCase(Locale.ROOT);
+            if (!type.isEmpty() && !"chat".equals(type)) continue;
+            if (info.configKnown && !info.toolsSupported) continue;
+            models.add(info);
+        }
+        if (models.isEmpty()) models.addAll(infos);
+        List<String> items = new ArrayList<>();
+        items.add("Как у основного агента");
+        items.add("Авто: самая дешёвая с инструментами");
+        for (ProviderClient.ModelInfo info : models) {
+            StringBuilder label = new StringBuilder(info.id);
+            if (info.priceKnown) {
+                label.append(" · ").append(String.format(Locale.US,
+                        "$%.2f/$%.2f", info.inputPrice, info.outputPrice));
+            }
+            items.add(label.toString());
+        }
+        items.add("Ввести вручную…");
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Помощник " + role)
+                .setSingleChoiceItems(items.toArray(new String[0]), -1,
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            if (which == 0) {
+                                AgentRoleStore.clear(this, role);
+                                updateRoleButtons();
+                                setStatus("Помощник " + role + ": как у агента");
+                                return;
+                            }
+                            if (which == 1) {
+                                AgentRoleStore.RoleModel auto =
+                                        AgentRoleStore.automatic(provider.id, models);
+                                if (auto.candidates.isEmpty()) {
+                                    toast("Нет моделей с ценой и поддержкой инструментов");
+                                    return;
+                                }
+                                AgentRoleStore.set(this, role, auto);
+                                updateRoleButtons();
+                                setStatus("Помощник " + role + ": "
+                                        + auto.label());
+                                return;
+                            }
+                            if (which < models.size() + 2) {
+                                ProviderClient.ModelInfo info = models.get(which - 2);
+                                AgentRoleStore.set(this, role,
+                                        AgentRoleStore.manual(provider.id, info));
+                                updateRoleButtons();
+                                setStatus("Помощник " + role + ": " + info.id);
+                                return;
+                            }
+                            showManualRoleModelDialog(role, provider.id);
+                        })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showManualRoleModelDialog(String role, String providerId) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(4), dp(20), dp(16));
+        TextInputLayout layout = field("ID модели");
+        TextInputEditText input = input(layout, null);
+        input.setSingleLine(true);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        form.addView(layout);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Помощник " + role)
+                .setView(form)
+                .setPositiveButton("Сохранить", (dialog, which) -> {
+                    String value = input.getText() == null
+                            ? "" : input.getText().toString().trim();
+                    if (value.isEmpty()) {
+                        toast("Укажите ID модели");
+                        return;
+                    }
+                    ProviderClient.ModelInfo info = new ProviderClient.ModelInfo();
+                    info.id = value;
+                    info.name = value;
+                    AgentRoleStore.set(this, role,
+                            AgentRoleStore.manual(providerId, info));
+                    updateRoleButtons();
+                    setStatus("Помощник " + role + ": " + value);
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void fetchDirectModels() {
+        ProviderStore.Provider provider = saveConnection();
+        String key = provider.key == null ? "" : provider.key.trim();
+        if (key.isEmpty()) {
+            setStatus("Сначала укажите ключ провайдера в блоке «Подключение»");
+            return;
+        }
+        setStatus("Загружаю модели...");
+        executor.execute(() -> {
+            try {
+                final List<ProviderClient.ModelInfo> infos = ProviderClient.listModelInfo(provider);
+                runOnUiThread(() -> {
+                    if (infos.isEmpty()) {
+                        setStatus(provider.name + " не вернул модели");
+                        showManualModelDialog(provider);
+                        return;
+                    }
+                    ProviderClient.ModelInfo currentInfo = findModelInfo(infos,
+                            ProviderClient.apiModel(provider));
+                    if (currentInfo != null) {
+                        provider.applyModelConfig(currentInfo);
+                        providerStore.update(provider);
+                        updateSelectionButtons();
+                        applyModelParamsUi(provider);
+                    }
+                    List<String> items = new ArrayList<>();
+                    for (ProviderClient.ModelInfo info : infos) items.add(info.id);
+                    items.add("Ввести вручную…");
+                    int selected = -1;
+                    for (int i = 0; i < infos.size(); i++) {
+                        if (infos.get(i).id.equals(ProviderClient.apiModel(provider))) {
+                            selected = i;
+                            break;
+                        }
+                    }
+                    new MaterialAlertDialogBuilder(this)
+                            .setTitle("Модель · " + provider.name)
+                            .setSingleChoiceItems(items.toArray(new String[0]), selected,
+                                    (dialog, which) -> {
+                                        dialog.dismiss();
+                                        if (which >= infos.size()) {
+                                            showManualModelDialog(provider);
+                                            return;
+                                        }
+                                        ProviderClient.ModelInfo info = infos.get(which);
+                                        provider.model = info.id;
+                                        provider.applyModelConfig(info);
+                                        modelConfigError = "";
+                                        providerStore.update(provider);
+                                        updateSelectionButtons();
+                                        applyModelParamsUi(provider);
+                                        setStatus("Модель: " + provider.model);
+                                    })
+                            .setNegativeButton("Отмена", (d, w) ->
+                                    setStatus("Модель: " + ProviderClient.displayModel(provider)))
+                            .show();
+                });
+            } catch (Exception e) {
+                String message = ProviderClient.friendlyError(e, provider.name);
+                runOnUiThread(() -> {
+                    setStatus("Ошибка: " + message);
+                    showManualModelDialog(provider);
+                });
+            }
+        });
+    }
+
+    private ProviderClient.ModelInfo findModelInfo(List<ProviderClient.ModelInfo> models,
+                                                    String id) {
+        if (id == null || id.isEmpty()) return null;
+        for (ProviderClient.ModelInfo info : models) {
+            if (id.equals(info.id)) return info;
+        }
+        return null;
+    }
+
+    private String capabilitySummary(ProviderClient.ModelInfo info) {
+        List<String> parts = new ArrayList<>();
+        if (info.reasoningSupported && !info.reasoningEfforts.isEmpty()) {
+            parts.add("reasoning_effort=" + String.join(", ", info.reasoningEfforts));
+        }
+        if (info.supportsTemperature) parts.add("temperature");
+        if (info.supportsTopP) parts.add("top_p");
+        if (info.supportsTopK) parts.add("top_k");
+        return parts.isEmpty() ? "нет настраиваемых параметров" : String.join(" · ", parts);
+    }
+
+    private void showManualModelDialog(ProviderStore.Provider provider) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(4), dp(20), dp(16));
+        TextInputLayout layout = field("ID модели");
+        TextInputEditText input = input(layout, null);
+        input.setSingleLine(true);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setText(ProviderClient.apiModel(provider));
+        form.addView(layout);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Модель · " + provider.name)
+                .setView(form)
+                .setPositiveButton("Сохранить", (dialog, which) -> {
+                    String value = input.getText() == null ? "" : input.getText().toString().trim();
+                    if (value.isEmpty()) {
+                        toast("Укажите ID модели");
+                        return;
+                    }
+                    provider.model = value;
+                    provider.clearModelConfig(false);
+                    providerStore.update(provider);
+                    updateSelectionButtons();
+                    applyModelParamsUi(provider);
+                    setStatus("Модель: " + value);
+                    refreshModelConfigIfNeeded();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showProviderDialog() {
+        saveConnection();
+        saveModelParams();
+        final List<ProviderStore.Provider> providers = providerStore.list();
+        if (providers.isEmpty()) return;
+        String[] labels = new String[providers.size()];
+        String activeId = activeProvider().id;
+        int selected = 0;
+        for (int i = 0; i < providers.size(); i++) {
+            ProviderStore.Provider provider = providers.get(i);
+            labels[i] = provider.name + (provider.id.equals(activeId) ? "  ✓" : "");
+            if (provider.id.equals(activeId)) selected = i;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Провайдер")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    ProviderStore.Provider provider = providers.get(which);
+                    providerStore.setActive(provider.id);
+                    modelConfigError = "";
+                    loadConnectionInputs();
+                    updateSelectionButtons();
+                    applyModelParamsUi(provider);
+                    refreshModelConfigIfNeeded();
+                    if (connectionText != null) connectionText.setText("Проверка ещё не выполнялась");
+                    setStatus("Провайдер: " + provider.name);
+                })
+                .setNeutralButton("Добавить", (dialog, which) -> showPresetDialog())
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showPresetDialog() {
+        final List<ProviderPresets.Preset> presets = ProviderPresets.all();
+        String[] labels = new String[presets.size()];
+        for (int i = 0; i < presets.size(); i++) {
+            ProviderPresets.Preset preset = presets.get(i);
+            labels[i] = preset.name + (preset.description.isEmpty() ? "" : " · " + preset.description);
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Новый провайдер")
+                .setItems(labels, (dialog, which) ->
+                        showProviderEditor(providerStore.createFromPreset(presets.get(which).id), true))
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showProviderEditor(ProviderStore.Provider provider, boolean isNew) {
+        if (!isNew) {
+            saveConnection();
+            saveModelParams();
+        }
+        boolean existed = providerStore.get(provider.id) != null;
+        String oldBase = provider.baseUrl == null ? "" : provider.baseUrl;
+        String oldModel = provider.model == null ? "" : provider.model;
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(4), dp(20), dp(16));
+
+        TextInputLayout nameLayout = field("Название");
+        TextInputEditText nameInput = input(nameLayout, null);
+        nameInput.setSingleLine(true);
+        nameInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        nameInput.setText(provider.name);
+        form.addView(nameLayout);
+
+        TextInputLayout urlLayout = field("Base URL (OpenAI-совместимый)");
+        TextInputEditText urlField = input(urlLayout, null);
+        urlField.setSingleLine(true);
+        urlField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlField.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        urlField.setText(provider.baseUrl);
+        form.addView(urlLayout);
+
+        TextInputLayout modelLayout = field("Модель");
+        TextInputEditText modelField = input(modelLayout, null);
+        modelField.setSingleLine(true);
+        modelField.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        modelField.setText(provider.model);
+        form.addView(modelLayout);
+
+        TextInputLayout keyLayout = field("Ключ API");
+        TextInputEditText keyField = input(keyLayout, null);
+        keyField.setSingleLine(true);
+        keyField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        keyField.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        keyField.setText(provider.key);
+        form.addView(keyLayout);
+
+        form.addView(muted("Ключ и base URL относятся только к этому провайдеру. Модель можно выбрать из списка или ввести вручную. Параметры STT/TTS настраиваются на вкладке «Голос»."));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.addView(form, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
+                .setTitle(isNew ? "Новый провайдер" : "Провайдер")
+                .setView(scroll)
+                .setPositiveButton("Сохранить", null)
+                .setNegativeButton("Отмена", null);
+        if (existed && providerStore.list().size() > 1) {
+            builder.setNeutralButton("Удалить", null);
+        }
+        AlertDialog dialog = builder.create();
+        dialog.setOnShowListener(d -> {
+            if (dialog.getWindow() != null) {
+                dialog.getWindow().setSoftInputMode(
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String name = nameInput.getText() == null
+                        ? "" : nameInput.getText().toString().trim();
+                String base = ProviderClient.normalizeBaseUrl(urlField.getText() == null
+                        ? "" : urlField.getText().toString());
+                String model = modelField.getText() == null
+                        ? "" : modelField.getText().toString().trim();
+                String key = keyField.getText() == null
+                        ? "" : keyField.getText().toString().trim();
+                if (base.isEmpty()) {
+                    toast("Укажите base URL провайдера");
+                    return;
+                }
+                if (name.isEmpty()) name = provider.name;
+                provider.name = name;
+                provider.baseUrl = base;
+                provider.model = model;
+                provider.key = key;
+                if (!base.equals(oldBase) || !model.equals(oldModel)) {
+                    provider.clearModelConfig(false);
+                }
+                boolean makeActive = isNew || provider.id.equals(activeProvider().id);
+                if (existed) {
+                    providerStore.update(provider);
+                    if (makeActive) providerStore.setActive(provider.id);
+                } else {
+                    providerStore.add(provider, true);
+                }
+                loadConnectionInputs();
+                updateSelectionButtons();
+                applyModelParamsUi(provider);
+                refreshModelConfigIfNeeded();
+                setStatus("Провайдер сохранён: " + provider.name);
+                dialog.dismiss();
+            });
+            if (dialog.getButton(AlertDialog.BUTTON_NEUTRAL) != null) {
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                    dialog.dismiss();
+                    confirmDeleteProvider(provider);
+                });
+            }
+        });
+        dialog.show();
+    }
+
+    private void confirmDeleteProvider(ProviderStore.Provider provider) {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Удалить провайдера?")
+                .setMessage(provider.name)
+                .setPositiveButton("Удалить", (dialog, which) -> {
+                    providerStore.delete(provider.id);
+                    loadConnectionInputs();
+                    updateSelectionButtons();
+                    applyModelParamsUi(activeProvider());
+                    refreshModelConfigIfNeeded();
+                    if (connectionText != null) connectionText.setText("Проверка ещё не выполнялась");
+                    setStatus("Провайдер удалён");
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
     private void updateInputButtons() {
+        ProviderStore.Provider provider = activeProvider();
+        boolean providerStt = provider.supportsStt;
+        boolean providerTts = provider.supportsTts;
+
         if (offlineSpeechButton != null) {
             offlineSpeechButton.setText("Офлайн-распознавание: "
                     + (prefs.getBoolean("speechOffline", false) ? "включено" : "выключено"));
+            offlineSpeechButton.setVisibility(providerStt ? View.GONE : View.VISIBLE);
+        }
+        if (sttSourceButton != null) {
+            sttSourceButton.setText("Распознавание: "
+                    + (providerStt ? provider.name : "Android"));
+        }
+        if (sttProviderModelButton != null) {
+            sttProviderModelButton.setVisibility(providerStt ? View.VISIBLE : View.GONE);
+            sttProviderModelButton.setText("Модель STT: "
+                    + (provider.sttModel == null || provider.sttModel.trim().isEmpty()
+                    ? "не задана" : provider.sttModel));
+        }
+        if (speechRouteText != null) {
+            if (providerStt && provider.cloudSttReady()) {
+                speechRouteText.setText("Источник: " + provider.name + " · " + provider.sttModel
+                        + ". Используется OpenAI-совместимый /audio/transcriptions.");
+            } else if (providerStt) {
+                speechRouteText.setText("Выбран провайдер " + provider.name
+                        + ", но не хватает ключа или модели STT. Сейчас используется Android SpeechRecognizer.");
+            } else {
+                speechRouteText.setText("Источник: Android SpeechRecognizer. Офлайн-режим работает при установленном офлайн-пакете.");
+            }
+        }
+
+        if (ttsSourceButton != null) {
+            ttsSourceButton.setText("Озвучивание: "
+                    + (providerTts ? provider.name : "Android TTS"));
+        }
+        if (ttsProviderModelButton != null) {
+            ttsProviderModelButton.setVisibility(providerTts ? View.VISIBLE : View.GONE);
+            ttsProviderModelButton.setText("Модель TTS: "
+                    + (provider.ttsModel == null || provider.ttsModel.trim().isEmpty()
+                    ? "не задана" : provider.ttsModel));
+        }
+        if (ttsProviderVoiceButton != null) {
+            ttsProviderVoiceButton.setVisibility(providerTts ? View.VISIBLE : View.GONE);
+            ttsProviderVoiceButton.setText("Голос TTS: "
+                    + (provider.ttsVoice == null || provider.ttsVoice.trim().isEmpty()
+                    ? "не задан" : provider.ttsVoice));
+        }
+        if (androidTtsGroup != null) {
+            androidTtsGroup.setVisibility(providerTts ? View.GONE : View.VISIBLE);
+        }
+        if (ttsRateBlock != null) {
+            ttsRateBlock.setVisibility(providerTts ? View.GONE : View.VISIBLE);
+        }
+        if (ttsPitchBlock != null) {
+            ttsPitchBlock.setVisibility(providerTts ? View.GONE : View.VISIBLE);
+        }
+        if (ttsRouteText != null) {
+            if (providerTts && provider.cloudTtsReady()) {
+                ttsRouteText.setText("Источник: " + provider.name + " · " + provider.ttsModel
+                        + (provider.ttsVoice == null || provider.ttsVoice.isEmpty()
+                        ? "" : " · " + provider.ttsVoice)
+                        + ". При ошибке автоматически используется Android TTS.");
+            } else if (providerTts) {
+                ttsRouteText.setText("Выбран провайдер " + provider.name
+                        + ", но не хватает ключа, модели или голоса TTS. Сейчас используется Android TTS.");
+            } else {
+                ttsRouteText.setText("Источник: Android TTS. Провайдерское озвучивание можно выбрать выше.");
+            }
         }
     }
 
@@ -1492,6 +3177,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        saveModelParams();
         saveConnection();
         if (instructionInput != null && instructionInput.getText() != null) {
             prefs.edit()
@@ -1502,8 +3188,18 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        outState.putInt("settings_tab", selectedTabIndex);
+        super.onSaveInstanceState(outState);
+    }
+
+    @Override
     protected void onDestroy() {
         executor.shutdownNow();
+        if (testVoiceWave != null) {
+            testVoiceWave.setActive(false);
+            testVoiceWave = null;
+        }
         if (tts != null) {
             tts.shutdown();
             tts = null;

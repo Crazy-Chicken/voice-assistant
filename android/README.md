@@ -8,21 +8,44 @@ Android-приложение `com.opencode.voice` с отображаемым и
 
 - голосовой и текстовый режим с общей историей;
 - непрерывный диалог: прослушивание сразу и после ответа, таймаут по тишине;
-- системное распознавание Android `SpeechRecognizer`;
-- прямой OpenCode Go API без промежуточного runtime;
-- Android TTS с выбором движка/голоса;
+- провайдеры моделей: OpenCode Go (по умолчанию), OpenAI, OpenRouter, Groq,
+  Mistral, DeepSeek, Together AI и свои OpenAI-совместимые серверы;
+- несколько провайдеров, выбор активного и модели из `/models`;
+- параметры модели из конфига: `reasoning_effort` (уровни как есть),
+  `temperature`, `top_p`, `top_k`; неподдерживаемые скрываются;
+- ключи API шифруются Android Keystore (AES-GCM) и не лежат в открытом виде;
+- системное распознавание Android `SpeechRecognizer` и Android TTS;
+- опциональные STT/TTS провайдера через OpenAI-совместимые
+  `/audio/transcriptions` и `/audio/speech`; модели фильтруются по
+  `/models` (`transcription`/`speech`), голоса берутся из конфига или
+  встроенного списка провайдера, с ручным вводом как fallback; источник
+  выбирается в одном месте на вкладке «Голос»;
 - сессии: создание, открытие, переименование, удаление, автозаголовок;
-- настройки модели, стиля, стартового экрана, инструкции, TTS, тем;
+- настройки по темам: «Модель», «Чаты», «Голос», «Система», «Статистика»,
+  «Инструменты», «Вид»;
+- инструменты телефона: геолокация, файлы (поиск/чтение/вложения, последний
+  скриншот для vision-модели, создание/перезапись/удаление/копирование/
+  перемещение в SAF с backup, restore, diff, артефактами и редактором), анализ
+  видео (кадры и речь; STT по настройкам «Голос»), управление музыкой и действия
+  (ссылки, приложения, будильник, таймер, «Поделиться», уведомления, батарея,
+  сеть, текущее время, календарь, напоминания);
+- режим агента: план, карточка шагов, динамический цикл, streaming, остановка,
+  подтверждения опасных/неизвестных инструментов, режимы Чат/План/Агент,
+  артефакты, команды `/имя`, помощники explore (read-only, включая
+  параллельные) и writer (запись файлов с подтверждением), отдельные модели
+  ролей и оценка стоимости, а также фоновое выполнение (`docs/agent.md`);
 - статистика запросов, токенов, голоса и MCP-инструментов;
-- вложения: изображения, текст, JSON, CSV, PDF до 5 МБ;
+- вложения: изображения, текст, JSON, CSV, PDF; большие файлы — как вложение
+  до 200 МБ;
 - 8 тем, включая OLED;
 - роль ассистента Android: `VoiceInteractionService`,
   `VoiceInteractionSessionService`, `RecognitionService`, `RoleManager`;
 - триггеры: `VOICE_COMMAND`, `ACTION_ASSIST`, `VOICE_ASSIST`, media-button,
   плитка быстрых настроек;
 - headless-режим при заблокированном экране/выключенном дисплее;
-- MCP-клиент: встроенные погода/поиск/курсы/геоданные и внешние HTTP MCP;
-- доступ к геоданным для погоды и запросов «где я».
+- MCP-клиент: погода/поиск/курсы, готовый Exa Web Search и внешние HTTP MCP;
+- доступ к геоданным для погоды и запросов «где я»;
+- инструменты файлов и музыки с запросом разрешений при включении.
 
 ## Сборка
 
@@ -55,6 +78,11 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`.
 
 `keystore.properties`, `*.jks` и `release/` не попадают в git.
 
+Правила релиза и публикации зафиксированы в
+`.agents/skills/voice-assistant-release/SKILL.md`: по умолчанию собирается и
+устанавливается только debug-APK; release публикуется в GitHub только по явному
+запросу и никогда не устанавливается на телефон поверх debug.
+
 ## Установка
 
 ```bash
@@ -66,28 +94,37 @@ adb shell pm grant com.opencode.voice android.permission.ACCESS_COARSE_LOCATION
 adb shell pm grant com.opencode.voice android.permission.ACCESS_FINE_LOCATION
 ```
 
-После установки: «Настройки → Связь» → ключ OpenCode → «Проверить ключ».
+После установки: «Настройки → Модель» → выбрать провайдера. Для OpenCode он уже
+создан из старых настроек; для нового провайдера нажать «Провайдер → Добавить».
+Затем указать base URL и ключ в блоке «Подключение» → «Проверить ключ и параметры
+модели». Источники STT/TTS выбираются на вкладке «Голос».
 
 ## Архитектура
 
 ```text
-MainActivity / SettingsActivity
-  ├─ SpeechInput → системный SpeechRecognizer
-  ├─ AgentEngine → OpenCodeClient → OpenCode API
+MainActivity / SettingsActivity / VoiceSessionService
+  ├─ SpeechInput.create → AndroidSpeechInput или CloudSpeechInput
+  ├─ AgentEngine → ProviderClient → OpenAI-совместимый API
+  ├─ ProviderStore + SecureKeyStore → провайдеры и зашифрованные ключи
   ├─ McpManager → встроенные инструменты / внешний HTTP MCP
   ├─ ChatStore / LocalStats
-  └─ TtsManager → Android TTS
+  └─ TtsManager → Android TTS или provider TTS
 ```
+
+Провайдерские заголовки добавляются только по настройке провайдера: сейчас это
+`x-opencode-session` для OpenCode. Остальные запросы используют стандартный
+`Authorization: Bearer …`.
 
 Внешний MCP-сервер для Windows 11 — отдельный проект, не входит в этот
 репозиторий. Приложение подключает его через настройки MCP по URL и токену.
 
 ## Ограничения
 
-- Распознавание зависит от системного сервиса Android/Google; офлайн-режим
+- Android-распознавание зависит от системного сервиса Android/Google; офлайн-режим
   требует установленного офлайн-пакета.
-- OpenCode Go не предоставляет TTS/STT-модели; TTS — системный Android.
+- OpenCode Go не предоставляет STT/TTS-модели; для него используются Android
+  `SpeechRecognizer` и Android TTS.
+- Провайдерские STT/TTS требуют поддержки `/audio/transcriptions` и
+  `/audio/speech`; иначе приложение использует Android.
 - Локальные stdio-MCP на телефоне не запускаются; только HTTP MCP.
 - Wake word не реализован: обычному APK недоступен системный hotword.
-- Это debug/release-проект-приложение; для публикации нужен собственный
-  release keystore и защита ключа OpenCode.

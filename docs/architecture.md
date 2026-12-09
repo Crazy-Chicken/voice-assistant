@@ -2,8 +2,8 @@
 
 ## Главный принцип
 
-Всё, кроме inference модели, работает на телефоне. Нет runtime на ПК, Whisper,
-Piper, Cloudflare-туннеля и PC-скриптов.
+Всё, кроме inference модели и опциональных STT/TTS провайдера, работает на
+телефоне. Нет runtime на ПК, Whisper, Piper, Cloudflare-туннеля и PC-скриптов.
 
 ## Поток данных
 
@@ -12,32 +12,101 @@ Piper, Cloudflare-туннеля и PC-скриптов.
 2. `VoiceLauncher` выбирает:
    - экран включён и телефон разблокирован → `MainActivity`;
    - экран выключен/заблокирован → `VoiceSessionService` (foreground, микрофон).
-3. `SpeechInput` запускает системный `SpeechRecognizer` с языком `ru-RU`.
-   При наличии Bluetooth-гарнитуры приложение пытается включить SCO/HFP.
+3. `SpeechInput.create` выбирает:
+   - `CloudSpeechInput`, если у активного провайдера включено STT;
+   - `AndroidSpeechInput` (системный `SpeechRecognizer`) во всех остальных
+     случаях.
 4. Распознанный текст сохраняется в локальную сессию.
-5. `AgentEngine` отправляет историю и включённые MCP-инструменты напрямую в
-   `https://opencode.ai/inference/go/openai/v1/chat/completions`.
-6. Если модель вызывает инструмент, `McpManager` выполняет его на телефоне
-   (встроенный HTTP API или пользовательский MCP по HTTP JSON-RPC), результат
-   возвращается модели; цикл до 6 шагов.
-7. Ответ сохраняется в `ChatStore`, статистика — в `LocalStats`.
-8. В голосовом режиме `TtsManager` озвучивает ответ через Android TTS;
-   в текстовом — только показывает в чате.
+5. `AgentEngine` отправляет историю и включённые MCP-инструменты через
+   `ProviderClient` в `/chat/completions` активного провайдера.
+6. В режиме «Агент» модель сначала составляет план, затем вызывает инструменты;
+   `McpManager` выполняет их на телефоне (встроенный HTTP API или
+   пользовательский MCP по HTTP JSON-RPC), результат возвращается модели.
+   Цикл продолжается до завершения задачи или лимита 12–20 шагов.
+7. Опасные и неизвестные инструменты проходят через `PermissionManager`:
+   `safe` выполняется сразу, `confirm` и `destructive` требуют подтверждения.
+8. Ответ сохраняется в `ChatStore`, статистика — в `LocalStats`, состояние
+   запуска — в `AgentRunStore`.
+9. В голосовом режиме `TtsManager` озвучивает ответ через provider TTS или
+   Android TTS; в текстовом — только показывает в чате.
+
+## Провайдеры
+
+- `ProviderPresets` — пресеты OpenAI-совместимых серверов: OpenCode Go,
+  OpenAI, OpenRouter, Groq, Mistral, DeepSeek, Together AI, Custom.
+- `ProviderStore` — список провайдеров, активный провайдер, миграция старых
+  настроек `apiKey`/`apiBaseUrl`/`model`.
+- `SecureKeyStore` — AES-GCM ключ в Android Keystore. В `SharedPreferences`
+  попадает только `v1:<base64(iv+ciphertext)>`. Открытый legacy-ключ удаляется
+  после успешного шифрования.
+- `ProviderClient` — chat/completions (включая SSE streaming), models,
+  опциональные `/audio/transcriptions` и `/audio/speech`, повторы, разбор
+  ошибок, конфиг модели и цены из каталога models.dev.
+- `ChatContextBuilder` — системный промпт, бюджет контекста из конфига модели,
+  последние сообщения, сжатый контекст старых реплик и обрезка слишком длинных
+  сообщений.
+- `SessionSummaryManager` — фоновое резюме старой части диалога моделью,
+  сохраняется в `ChatStore` и используется вместо длинной истории.
+- `PromptCommandStore` — пользовательские команды `/имя` с описанием и текстом
+  запроса.
+- Конфиг модели приходит из `/models` (`capabilities.reasoning.effort`,
+  `temperature`, `top_p`, `top_k`). Для пресетов без возможностей в `/models`
+  используется публичный каталог models.dev. UI показывает только
+  поддерживаемые параметры и точные названия уровней reasoning.
+- `x-opencode-session` отправляется только если у провайдера задан
+  `sessionHeader` (сейчас только OpenCode).
 
 ## Компоненты Android
 
 - `MainActivity` — голосовой экран, чат, сессии, вложения, настройки темы.
-- `SettingsActivity` — модель, MCP, чаты, голос, ключ OpenCode, статистика, темы.
-- `SpeechInput` — обёртка `SpeechRecognizer`, отмена и уровни RMS.
-- `OpenCodeClient` — прямой OpenAI-совместимый клиент, повторы, tools.
-- `AgentEngine` — цикл model → tool calls → MCP → model.
-- `McpManager` — встроенные погода/поиск/курсы/геоданные и пользовательские HTTP MCP.
+- `SettingsActivity` — провайдеры и параметры модели, чаты, голос (STT/TTS),
+  система, статистика, темы. MCP остаётся отдельной вкладкой.
+- `AndroidSpeechInput` — обёртка `SpeechRecognizer`, отмена и уровни RMS.
+- `CloudSpeechInput` — запись WAV через `AudioRecord`, тишина, загрузка в
+  `/audio/transcriptions`.
+- `AgentEngine` — цикл model → tools → observations → model с планированием,
+  завершением задачи и проверкой отмены. Поддерживает read-only subagent
+  `explore`, writer-subagent с подтверждаемой записью файлов и оценку стоимости
+  по токенам. Подробный план: `docs/agent.md`.
+- `AgentRoleStore` — отдельные модели для ролей `explore`/`writer`, режим
+  автоматического выбора самой дешёвой модели с поддержкой инструментов и
+  применение конфига выбранной модели.
+- `AgentRuntime` — общий executor текстовых задач; переживает Activity, пока
+  жив процесс.
+- `AgentService` — foreground service `dataSync` для фоновых запусков,
+  уведомление, статус и «Стоп».
+- `AgentRunStore` — сохранение цели, плана, событий, артефактов, дочерних
+  subagent-запусков (`parentRunId`) и статистики.
+- `AgentRunPersistence` — сохранение сообщений и параметров запуска для
+  продолжения после смерти процесса.
+- `AgentAuditLog` — локальный append-only журнал действий и разрешений.
+- `AuditLogActivity` — просмотр, отправка и очистка журнала агента.
+- `PermissionManager` — риски инструментов, подтверждения, постоянные grants.
+- `DiffActivity` — полноценный построчный diff-просмотрщик для записи файлов.
+- `FileEditorActivity` — встроенный редактор текстовых файлов с сохранением,
+  backup, отменой и подсветкой синтаксиса.
+- `McpManager` — встроенные инструменты (геолокация, файлы, музыка),
+  MCP-серверы погода/поиск/курсы и пользовательские HTTP MCP.
   Windows-сервер для ПК/ТВ/Station — отдельный проект, не входящий в этот
   репозиторий.
+- `FileTools` — поиск по MediaStore и папкам SAF, чтение текста, вложения,
+  создание/перезапись/удаление в SAF, diff, резервные копии и восстановление.
+- `VideoTools` — адаптивное извлечение ключевых кадров из видео (равномерное
+  покрытие + смены сцен), кадры по запросу, аудиодорожка и расшифровка речи.
+  Источник STT берётся из настроек «Голос»: провайдер или Android/local через
+  `SpeechRecognizer.EXTRA_AUDIO_SOURCE`.
+- `AudioPcmExtractor` — декодирование аудиодорожки видео в PCM 16 кГц моно.
+- `LocalSpeechTranscriber` — подача PCM в системный/локальный
+  `SpeechRecognizer` через paced-пайп и сегментированную сессию.
+- `MusicController` — системные медиа-клавиши, громкость и поиск в Яндекс Музыке.
+- `DeviceTools` — ссылки, приложения, будильник, таймер, «Поделиться»,
+  уведомления, батарея, сеть, текущее время, события календаря и напоминания
+  для инструмента «Действия на телефоне».
+- `ReminderReceiver` — приём отложенного напоминания и локальное уведомление.
 - `LocationProvider` — одноразовое определение координат и обратное геокодирование.
 - `ChatStore` — локальные сессии в `SharedPreferences`.
 - `LocalStats` — локальные счётчики запросов/токенов/голоса/инструментов.
-- `TtsManager` — Android TTS.
+- `TtsManager` — Android TTS и опциональный MediaPlayer для provider TTS.
 - `VoiceSessionService` — headless-сценарий для заблокированного экрана.
 - `VoiceOrbView` — анимация записи и озвучивания.
 - `OpenCodeVoiceInteractionService` + `OpenCodeVoiceSessionService` — роль
@@ -57,8 +126,9 @@ Piper, Cloudflare-туннеля и PC-скриптов.
 ## Ограничения
 
 - `SpeechRecognizer` зависит от системного сервиса; офлайн-режим требует
- языковой пакет.
+  языковой пакет.
+- Провайдерские STT/TTS требуют OpenAI-совместимых endpoints; при ошибке
+  приложение откатывается на Android.
 - Пользовательские MCP — только HTTP (streamable HTTP JSON-RPC); stdio-серверы
   на телефоне не запускаются.
-- Для production нужен release-ключ и защита API-ключа через Keystore.
 - Wake word недоступен обычному APK без системных привилегий.

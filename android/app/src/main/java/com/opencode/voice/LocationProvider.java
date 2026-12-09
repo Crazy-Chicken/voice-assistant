@@ -1,6 +1,7 @@
 package com.opencode.voice;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.location.Address;
@@ -116,6 +117,7 @@ public final class LocationProvider {
         return result;
     }
 
+    @SuppressLint("MissingPermission")
     private static Location requestCurrent(LocationManager manager, long timeoutMs) throws Exception {
         List<String> providers = providers(manager);
         if (providers.isEmpty()) return null;

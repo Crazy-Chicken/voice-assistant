@@ -2,18 +2,26 @@ package com.opencode.voice;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
+import android.util.Log;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Shared TextToSpeech controller: engine/voice/rate/pitch persisted in the
@@ -33,12 +41,16 @@ public class TtsManager {
     private final Listener listener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<Voice> voices = new ArrayList<>();
+    private final ExecutorService cloudExecutor = Executors.newSingleThreadExecutor();
 
     private TextToSpeech tts;
+    private MediaPlayer cloudPlayer;
+    private int cloudGeneration;
     private boolean ready;
     private boolean speaking;
     private int generation;
     private String pending;
+    private volatile String currentUtteranceId = "";
     private String engine = "";
     private String voice = "";
     private float rate = 1.0f;
@@ -81,6 +93,7 @@ public class TtsManager {
     private void init() {
         if (tts != null) {
             try {
+                currentUtteranceId = "";
                 tts.stop();
                 tts.shutdown();
             } catch (Exception ignored) {
@@ -114,22 +127,30 @@ public class TtsManager {
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override
                 public void onStart(String utteranceId) {
-                    mainHandler.post(() -> notifySpeaking(true));
+                    mainHandler.post(() -> {
+                        if (utteranceId.equals(currentUtteranceId)) notifySpeaking(true);
+                    });
                 }
 
                 @Override
                 public void onDone(String utteranceId) {
-                    mainHandler.post(() -> notifySpeaking(false));
+                    mainHandler.post(() -> {
+                        if (utteranceId.equals(currentUtteranceId)) notifySpeaking(false);
+                    });
                 }
 
                 @Override
                 public void onError(String utteranceId) {
-                    mainHandler.post(() -> notifySpeaking(false));
+                    mainHandler.post(() -> {
+                        if (utteranceId.equals(currentUtteranceId)) notifySpeaking(false);
+                    });
                 }
 
                 @Override
                 public void onStop(String utteranceId, boolean interrupted) {
-                    mainHandler.post(() -> notifySpeaking(false));
+                    mainHandler.post(() -> {
+                        if (utteranceId.equals(currentUtteranceId)) notifySpeaking(false);
+                    });
                 }
             });
         } catch (Exception ignored) {
@@ -216,21 +237,106 @@ public class TtsManager {
 
     public void speak(String text) {
         if (text == null || text.isEmpty()) return;
+        ProviderStore.Provider provider = cloudTtsProvider();
+        if (provider != null) {
+            speakCloud(provider, text);
+        } else {
+            speakAndroid(text);
+        }
+    }
+
+    private void speakAndroid(String text) {
+        if (text == null || text.isEmpty()) return;
         if (!ready) {
             pending = text;
             return;
         }
         notifySpeaking(true);
         try {
-            int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "va_" + System.nanoTime());
+            currentUtteranceId = "va_" + System.nanoTime();
+            int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, currentUtteranceId);
             if (result == TextToSpeech.ERROR) notifySpeaking(false);
         } catch (Exception ignored) {
             notifySpeaking(false);
         }
     }
 
-    public void stop() {
+    private ProviderStore.Provider cloudTtsProvider() {
+        ProviderStore.Provider provider = new ProviderStore(context).active();
+        return provider.cloudTtsReady() ? provider : null;
+    }
+
+    private void speakCloud(ProviderStore.Provider provider, String text) {
+        final int generation = ++cloudGeneration;
+        stopAndroidOnly();
+        stopCloudPlayer();
+        notifySpeaking(true);
+        try {
+            cloudExecutor.execute(() -> {
+                try {
+                    byte[] audio = ProviderClient.synthesize(provider, text, "mp3");
+                    if (generation != cloudGeneration) return;
+                    File file = new File(context.getCacheDir(), "provider_tts.mp3");
+                    try (FileOutputStream out = new FileOutputStream(file)) {
+                        out.write(audio);
+                    }
+                    mainHandler.post(() -> {
+                        if (generation != cloudGeneration) return;
+                        playCloudFile(file, generation, text);
+                    });
+                } catch (Exception e) {
+                    Log.w("VoiceAssistant", "Cloud TTS failed: "
+                            + ProviderClient.friendlyError(e, provider.name));
+                    mainHandler.post(() -> {
+                        if (generation != cloudGeneration) return;
+                        speakAndroid(text);
+                    });
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            speakAndroid(text);
+        }
+    }
+
+    private void playCloudFile(File file, int generation, String fallbackText) {
+        try {
+            MediaPlayer player = new MediaPlayer();
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            player.setDataSource(file.getAbsolutePath());
+            player.setOnCompletionListener(done -> {
+                if (cloudPlayer == done) cloudPlayer = null;
+                try {
+                    done.release();
+                } catch (Exception ignored) {
+                    // already released
+                }
+                if (generation == cloudGeneration) notifySpeaking(false);
+            });
+            player.setOnErrorListener((failed, what, extra) -> {
+                if (cloudPlayer == failed) cloudPlayer = null;
+                try {
+                    failed.release();
+                } catch (Exception ignored) {
+                    // already released
+                }
+                if (generation == cloudGeneration) speakAndroid(fallbackText);
+                return true;
+            });
+            cloudPlayer = player;
+            player.prepare();
+            player.start();
+        } catch (Exception e) {
+            stopCloudPlayer();
+            speakAndroid(fallbackText);
+        }
+    }
+
+    private void stopAndroidOnly() {
         pending = null;
+        currentUtteranceId = "";
         if (tts != null) {
             try {
                 tts.stop();
@@ -238,15 +344,42 @@ public class TtsManager {
                 // engine is unavailable
             }
         }
+    }
+
+    private void stopCloudPlayer() {
+        MediaPlayer player = cloudPlayer;
+        cloudPlayer = null;
+        if (player != null) {
+            try {
+                player.stop();
+            } catch (Exception ignored) {
+                // not started
+            }
+            try {
+                player.release();
+            } catch (Exception ignored) {
+                // already released
+            }
+        }
+    }
+
+    public void stop() {
+        cloudGeneration++;
+        stopAndroidOnly();
+        stopCloudPlayer();
         notifySpeaking(false);
     }
 
     public void shutdown() {
         generation++;
+        cloudGeneration++;
         pending = null;
         ready = false;
+        cloudExecutor.shutdownNow();
+        stopCloudPlayer();
         if (tts != null) {
             try {
+                currentUtteranceId = "";
                 tts.stop();
                 tts.shutdown();
             } catch (Exception ignored) {

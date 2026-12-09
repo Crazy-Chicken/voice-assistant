@@ -23,6 +23,7 @@ android/local.properties
 
 # local coding-agent config
 .opencode/
+.agents/
 opencode.json
 
 # local logs and audio
