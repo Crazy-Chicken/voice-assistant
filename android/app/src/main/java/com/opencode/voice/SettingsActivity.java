@@ -44,6 +44,11 @@ import com.google.android.material.tabs.TabLayout;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.tasks.Task;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -68,6 +73,7 @@ public class SettingsActivity extends AppCompatActivity {
     private static final int REQ_LOCATION_PERMISSION = 401;
     private static final int REQ_FILE_TREE = 402;
     private static final int REQ_FILE_PERMISSIONS = 403;
+    private static final int REQ_GOOGLE_SIGN_IN = 404;
 
     private TextInputEditText urlInput;
     private TextInputEditText tokenInput;
@@ -121,6 +127,7 @@ public class SettingsActivity extends AppCompatActivity {
     private TextView locationStatusText;
     private MaterialButton locationPermissionButton;
     private String pendingToolId = "";
+    private String pendingGoogleServerId = "";
 
     private TabLayout tabLayout;
     private final List<View> pages = new ArrayList<>();
@@ -1129,6 +1136,54 @@ public class SettingsActivity extends AppCompatActivity {
         }
     }
 
+    private void connectGoogleDrive(McpManager.Server server) {
+        if (server == null) return;
+        pendingGoogleServerId = server.id;
+        try {
+            startActivityForResult(GoogleDriveAuth.client(this).getSignInIntent(),
+                    REQ_GOOGLE_SIGN_IN);
+        } catch (Exception e) {
+            pendingGoogleServerId = "";
+            toast("Не удалось открыть вход Google: " + e.getMessage());
+        }
+    }
+
+    private void handleGoogleSignIn(Intent data) {
+        String serverId = pendingGoogleServerId;
+        pendingGoogleServerId = "";
+        try {
+            Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
+            GoogleSignInAccount account = task.getResult(ApiException.class);
+            String email = account.getEmail();
+            if (email == null && account.getAccount() != null) {
+                email = account.getAccount().name;
+            }
+            McpManager.Server server = mcpManager.get(serverId);
+            if (server == null || email == null || email.isEmpty()) {
+                setStatus("Google: не удалось получить аккаунт");
+                return;
+            }
+            server.auth = "google";
+            server.account = email;
+            server.token = "";
+            mcpManager.update(server);
+            refreshMcpList();
+            setStatus("Google Drive подключён: " + email);
+        } catch (ApiException e) {
+            setStatus("Google: вход отменён или ошибка " + e.getStatusCode());
+        } catch (Exception e) {
+            setStatus("Google: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+        }
+    }
+
+    private String googleAuthLabel(McpManager.Server server) {
+        if ("google".equals(server.auth) && server.account != null
+                && !server.account.isEmpty()) {
+            return "Google: " + server.account + " · переподключить";
+        }
+        return "Подключить Google Drive";
+    }
+
     private void requestAssistantRole() {
         RoleManager roleManager = getSystemService(RoleManager.class);
         if (roleManager == null || !roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
@@ -1165,6 +1220,8 @@ public class SettingsActivity extends AppCompatActivity {
                         .setNegativeButton("Закрыть", null)
                         .show();
             }
+        } else if (requestCode == REQ_GOOGLE_SIGN_IN) {
+            handleGoogleSignIn(data);
         } else if (requestCode == REQ_FILE_TREE) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 int flags = data.getFlags();
@@ -1725,7 +1782,8 @@ public class SettingsActivity extends AppCompatActivity {
             name.setTextColor(ThemeManager.color(this, R.color.text));
             text.addView(name);
             TextView sub = new TextView(this);
-            String kind = server.isBuiltin() ? "готовый MCP" : "HTTP MCP";
+            String kind = server.isBuiltin() ? "готовый MCP"
+                    : McpManager.isGoogleDrive(server) ? "Google Drive MCP" : "HTTP MCP";
             sub.setText(kind + (server.enabled ? " · включён" : " · выключен")
                     + (server.description == null || server.description.isEmpty()
                     ? "" : " · " + server.description));
@@ -1762,6 +1820,26 @@ public class SettingsActivity extends AppCompatActivity {
             cardContent.setOrientation(LinearLayout.VERTICAL);
             cardContent.addView(row, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (McpManager.isGoogleDrive(server)) {
+                MaterialButton google = secondaryButton(googleAuthLabel(server));
+                google.setOnClickListener(v -> connectGoogleDrive(server));
+                cardContent.addView(google);
+                MaterialButton checkDrive = secondaryButton("Проверить доступ к Google Drive");
+                checkDrive.setOnClickListener(v -> {
+                    checkDrive.setEnabled(false);
+                    checkDrive.setText("Проверяю...");
+                    executor.execute(() -> {
+                        String result = mcpManager.testServer(server);
+                        runOnUiThread(() -> {
+                            checkDrive.setEnabled(true);
+                            checkDrive.setText("Проверить доступ к Google Drive");
+                            setStatus(result);
+                            toast(result);
+                        });
+                    });
+                });
+                cardContent.addView(checkDrive);
+            }
             addAgentPermissionRow(cardContent, server);
             card.addView(cardContent, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1893,44 +1971,78 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     private void showMcpPresetDialog() {
-        String[] items = {
-                "Exa Web Search · готовый удалённый MCP",
-                "Google Drive · официальный MCP (OAuth, preview)",
-                "Свой HTTP MCP"
-        };
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        for (final McpManager.Server defaultServer : mcpManager.defaultServers()) {
+            if (mcpManager.hasServerId(defaultServer.id)) continue;
+            labels.add(defaultServer.name + " · встроенный");
+            actions.add(() -> addDefaultMcp(defaultServer));
+        }
+        if (!mcpManager.hasUrl("https://mcp.exa.ai/mcp")) {
+            labels.add("Exa Web Search · готовый удалённый MCP");
+            actions.add(this::addExaMcp);
+        }
+        if (!mcpManager.hasUrl("https://drivemcp.googleapis.com/mcp/v1")) {
+            labels.add("Google Drive · официальный MCP (OAuth)");
+            actions.add(this::addGoogleDriveMcp);
+        }
+        labels.add("Свой HTTP MCP");
+        actions.add(() -> showAddMcpDialog(null, null));
+
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Добавить MCP")
-                .setItems(items, (dialog, which) -> {
-                    if (which == 0) {
-                        McpManager.Server server = new McpManager.Server();
-                        server.id = "mcp_exa_" + System.currentTimeMillis();
-                        server.name = "Exa Web Search";
-                        server.type = McpManager.TYPE_HTTP;
-                        server.url = "https://mcp.exa.ai/mcp";
-                        server.description = "Готовый удалённый поиск Exa (без ключа, с лимитами).";
-                        server.enabled = true;
-                        mcpManager.add(server);
-                        refreshMcpList();
-                        setStatus("Exa Web Search добавлен");
-                    } else if (which == 1) {
-                        new MaterialAlertDialogBuilder(this)
-                                .setTitle("Google Drive MCP")
-                                .setMessage("Официальный сервер: https://drivemcp.googleapis.com/mcp/v1\n\n"
-                                        + "Он требует OAuth 2.0 и Google Workspace Developer Preview. "
-                                        + "Текущий MCP-клиент поддерживает только Bearer-токен, поэтому "
-                                        + "готовый OAuth-вход здесь пока недоступен. Можно добавить сервер "
-                                        + "вручную, если получить OAuth access token в Google Cloud.")
-                                .setPositiveButton("Добавить вручную", (d, w) ->
-                                        showAddMcpDialog("Google Drive",
-                                                "https://drivemcp.googleapis.com/mcp/v1"))
-                                .setNegativeButton("Закрыть", null)
-                                .show();
-                    } else {
-                        showAddMcpDialog(null, null);
-                    }
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    if (which >= 0 && which < actions.size()) actions.get(which).run();
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
+    }
+
+    private void addDefaultMcp(McpManager.Server server) {
+        if (mcpManager.hasServerId(server.id)) {
+            toast(server.name + " уже добавлен");
+            refreshMcpList();
+            return;
+        }
+        mcpManager.add(server);
+        refreshMcpList();
+        setStatus(server.name + " добавлен");
+    }
+
+    private void addExaMcp() {
+        if (mcpManager.hasUrl("https://mcp.exa.ai/mcp")) {
+            toast("Exa Web Search уже добавлен");
+            refreshMcpList();
+            return;
+        }
+        McpManager.Server server = new McpManager.Server();
+        server.id = "mcp_exa_" + System.currentTimeMillis();
+        server.name = "Exa Web Search";
+        server.type = McpManager.TYPE_HTTP;
+        server.url = "https://mcp.exa.ai/mcp";
+        server.description = "Готовый удалённый поиск Exa (без ключа, с лимитами).";
+        server.enabled = true;
+        mcpManager.add(server);
+        refreshMcpList();
+        setStatus("Exa Web Search добавлен");
+    }
+
+    private void addGoogleDriveMcp() {
+        if (mcpManager.hasUrl("https://drivemcp.googleapis.com/mcp/v1")) {
+            toast("Google Drive уже добавлен");
+            refreshMcpList();
+            return;
+        }
+        McpManager.Server server = new McpManager.Server();
+        server.id = "mcp_gdrive_" + System.currentTimeMillis();
+        server.name = "Google Drive";
+        server.type = McpManager.TYPE_HTTP;
+        server.url = "https://drivemcp.googleapis.com/mcp/v1";
+        server.description = "Официальный Google Drive MCP. Нажмите «Подключить Google Drive».";
+        server.enabled = true;
+        mcpManager.add(server);
+        refreshMcpList();
+        setStatus("Google Drive добавлен");
     }
 
     private void showAddMcpDialog() {
@@ -1979,6 +2091,10 @@ public class SettingsActivity extends AppCompatActivity {
                     String token = tokenInput.getText() == null ? "" : tokenInput.getText().toString().trim();
                     if (name.isEmpty() || url.isEmpty()) {
                         toast("Укажите название и URL");
+                        return;
+                    }
+                    if (mcpManager.hasUrl(url)) {
+                        toast("MCP с таким URL уже добавлен");
                         return;
                     }
                     McpManager.Server server = new McpManager.Server();

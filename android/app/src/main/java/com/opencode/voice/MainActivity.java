@@ -23,6 +23,7 @@ import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
 import android.util.Base64;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -2277,6 +2278,7 @@ public class MainActivity extends AppCompatActivity
                     attachmentBytes, attachmentUri, attachmentSize)
                     : promptText;
         } catch (Exception e) {
+            Log.e("VoiceAssistant", "attachment read failed", e);
             busy = false;
             releaseWakeLock();
             setStatus("Ошибка: " + e.getMessage());
@@ -2340,7 +2342,14 @@ public class MainActivity extends AppCompatActivity
         intent.setType("*/*");
         intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
                 "image/*", "text/*", "application/json", "application/xml",
-                "text/csv", "text/markdown", "application/pdf"
+                "text/csv", "text/markdown", "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "application/vnd.oasis.opendocument.text",
+                "application/vnd.oasis.opendocument.spreadsheet",
+                "application/vnd.oasis.opendocument.presentation",
+                "application/rtf", "text/html"
         });
         try {
             startActivityForResult(intent, REQ_FILE);
@@ -2964,6 +2973,27 @@ public class MainActivity extends AppCompatActivity
             imagePart.put("image_url", imageUrl);
             content.put(imagePart);
             return content;
+        }
+        if (DocumentIO.isLegacyDoc(attachmentName, mime)) {
+            return (prompt.isEmpty() ? "" : prompt + "\n\n")
+                    + "[Файл .doc не поддерживается. Сохраните его как .docx и приложите снова.]";
+        }
+        if (DocumentIO.isReadable(attachmentName, mime)) {
+            if (hasBytes || uri != null) {
+                try (InputStream is = uri != null
+                        ? getContentResolver().openInputStream(uri)
+                        : new java.io.ByteArrayInputStream(bytes)) {
+                    String fileText = DocumentIO.read(this, is, attachmentName, mime, 24_000);
+                    return (prompt.isEmpty() ? "" : prompt + "\n\n")
+                            + "[Файл: " + attachmentName + "]\n" + fileText;
+                } catch (Exception e) {
+                    throw new Exception("Не удалось прочитать файл: "
+                            + (e.getMessage() == null ? e.toString() : e.getMessage()));
+                }
+            }
+            return (prompt.isEmpty() ? "" : prompt + "\n\n")
+                    + "[Приложен файл: " + attachmentName + ", " + humanSize(actualSize)
+                    + ". Не удалось открыть содержимое." + uriText + "]";
         }
         if (lower.startsWith("text/") || lower.contains("json") || lower.contains("xml")
                 || lower.contains("csv") || lower.contains("yaml") || lower.contains("markdown")) {

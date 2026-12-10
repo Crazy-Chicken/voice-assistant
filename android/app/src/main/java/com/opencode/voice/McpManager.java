@@ -50,6 +50,8 @@ public class McpManager {
         public String url = "";
         public String token = "";
         public String description = "";
+        public String auth = "";
+        public String account = "";
         public boolean enabled = true;
 
         public boolean isBuiltin() {
@@ -74,6 +76,8 @@ public class McpManager {
                 object.put("token", token == null || token.isEmpty()
                         ? "" : SecureKeyStore.encrypt(token));
                 object.put("description", description == null ? "" : description);
+                object.put("auth", auth == null ? "" : auth);
+                object.put("account", account == null ? "" : account);
                 object.put("enabled", enabled);
             } catch (Exception ignored) {
                 // ignore
@@ -89,6 +93,8 @@ public class McpManager {
             server.url = object.optString("url", "");
             server.token = SecureKeyStore.decrypt(object.optString("token", ""));
             server.description = object.optString("description", "");
+            server.auth = object.optString("auth", "");
+            server.account = object.optString("account", "");
             server.enabled = object.optBoolean("enabled", true);
             return server;
         }
@@ -245,9 +251,9 @@ public class McpManager {
                     toolRefs.put("device_video_frames",
                             ref(server, "device_video_frames", TYPE_FILES));
                     addTool(tools, server, "device_file_read",
-                            "Прочитать текстовый файл или передать изображение vision-модели "
-                                    + "по URI из device_file_search. Для видео используй "
-                                    + "device_video_analyze.",
+                            "Прочитать текст, DOCX, XLSX, PPTX, PDF, ODT/ODS/ODP, RTF, HTML "
+                                    + "или передать изображение vision-модели по URI из "
+                                    + "device_file_search. Для видео используй device_video_analyze.",
                             schema("uri", "string", "content:// URI файла", true));
                     toolRefs.put("device_file_read",
                             ref(server, "device_file_read", TYPE_FILES));
@@ -265,14 +271,14 @@ public class McpManager {
                     toolRefs.put("device_file_roots",
                             ref(server, "device_file_roots", TYPE_FILES));
                     addTool(tools, server, "device_file_create",
-                            "Создать новый текстовый файл в разрешённой папке. Сначала вызови device_file_roots и передай folder_uri оттуда без изменений; не заменяй /tree/ на /document/ и не придумывай путь.",
+                            "Создать текстовый файл, DOCX, XLSX, PDF, HTML или RTF в разрешённой папке. Сначала вызови device_file_roots и передай folder_uri оттуда без изменений; не заменяй /tree/ на /document/ и не придумывай путь. Для XLSX содержимое можно дать как Markdown-таблицу или TSV.",
                             schema("folder_uri", "string", "URI папки строго из device_file_roots", true,
                                     "name", "string", "Имя файла с расширением", true,
                                     "content", "string", "Полное текстовое содержимое", true));
                     toolRefs.put("device_file_create",
                             ref(server, "device_file_create", TYPE_FILES));
                     addTool(tools, server, "device_file_write",
-                            "Перезаписать существующий текстовый файл. Перед записью создаётся резервная копия; destructive-действие требует подтверждения.",
+                            "Перезаписать существующий файл: текст, DOCX, XLSX, PDF, HTML или RTF. Для офисных/PDF форматов содержимое пересобирается из текста, сложное форматирование не сохраняется. Перед записью создаётся резервная копия; destructive-действие требует подтверждения.",
                             schema("uri", "string", "URI существующего текстового файла", true,
                                     "content", "string", "Новое полное содержимое", true));
                     toolRefs.put("device_file_write",
@@ -478,6 +484,11 @@ public class McpManager {
         return value.replaceAll("[^a-zA-Z0-9_-]", "_");
     }
 
+    public static boolean isGoogleDrive(Server server) {
+        return server != null && server.url != null
+                && server.url.contains("drivemcp.googleapis.com");
+    }
+
     /** Permission group for a tool: custom MCP tools share their server policy. */
     public synchronized String permissionKey(String toolName) {
         ToolRef ref = toolRefs.get(toolName);
@@ -519,6 +530,7 @@ public class McpManager {
             }
         }
         if (migratedTokens) save();
+        boolean dedupedGoogle = dedupeGoogleDrive();
         if (!existed && servers.isEmpty()) {
             addDefaultServers();
         } else {
@@ -560,34 +572,90 @@ public class McpManager {
                 }
             }
         }
-        if (!existed || version < 6) {
+        if (!existed || version < 6 || dedupedGoogle) {
             prefs.edit().putInt("defaultsVersion", 6).apply();
             save();
         }
     }
 
     private void addDefaultServers() {
-        servers.add(defaultServer("builtin_weather", "Погода", TYPE_WEATHER,
+        servers.addAll(defaultServers());
+    }
+
+    /** Fresh copies of the built-in servers offered in the add-MCP picker. */
+    public synchronized List<Server> defaultServers() {
+        List<Server> result = new ArrayList<>();
+        result.add(defaultServer("builtin_weather", "Погода", TYPE_WEATHER,
                 "Прогноз погоды и температура по городу."));
-        servers.add(defaultServer("builtin_search", "Поиск в интернете", TYPE_SEARCH,
+        result.add(defaultServer("builtin_search", "Поиск в интернете", TYPE_SEARCH,
                 "Поиск информации в интернете через DuckDuckGo."));
-        servers.add(defaultServer("builtin_currency", "Курсы валют", TYPE_CURRENCY,
+        result.add(defaultServer("builtin_currency", "Курсы валют", TYPE_CURRENCY,
                 "Курсы валют и конвертация сумм."));
-        servers.add(defaultServer("builtin_location", "Геолокация", TYPE_LOCATION,
+        result.add(defaultServer("builtin_location", "Геолокация", TYPE_LOCATION,
                 "Текущее местоположение: координаты, город и страна."));
         Server files = defaultServer("builtin_files", "Файлы на телефоне", TYPE_FILES,
                 "Поиск и чтение файлов, отправка найденных файлов в чат.");
         files.enabled = false;
-        servers.add(files);
+        result.add(files);
         Server music = defaultServer("builtin_music", "Управление музыкой", TYPE_MUSIC,
                 "Громкость, play/pause, переключение треков, поиск в музыкальном приложении.");
         music.enabled = false;
-        servers.add(music);
+        result.add(music);
         Server actions = defaultServer("builtin_actions", "Действия на телефоне",
                 TYPE_ACTIONS,
                 "Ссылки, приложения, будильник, таймер, «Поделиться», уведомления, батарея, сеть, время, календарь и напоминания.");
         actions.enabled = false;
-        servers.add(actions);
+        result.add(actions);
+        return result;
+    }
+
+    /** Keep one Google Drive server; older builds allowed duplicate URLs. */
+    private boolean dedupeGoogleDrive() {
+        Server keep = null;
+        for (Server server : servers) {
+            if (!isGoogleDrive(server)) continue;
+            if (keep == null
+                    || ("google".equals(server.auth) && !server.account.isEmpty()
+                    && (!"google".equals(keep.auth) || keep.account.isEmpty()))) {
+                keep = server;
+            }
+        }
+        if (keep == null) return false;
+        boolean removed = false;
+        java.util.Iterator<Server> iterator = servers.iterator();
+        while (iterator.hasNext()) {
+            Server server = iterator.next();
+            if (isGoogleDrive(server) && server != keep) {
+                iterator.remove();
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
+    public synchronized boolean hasServerId(String id) {
+        if (id == null || id.isEmpty()) return false;
+        for (Server server : servers) {
+            if (id.equals(server.id)) return true;
+        }
+        return false;
+    }
+
+    public synchronized boolean hasUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        String value = normalizeUrl(url);
+        for (Server server : servers) {
+            if (server.url != null && value.equalsIgnoreCase(normalizeUrl(server.url))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeUrl(String url) {
+        String value = url == null ? "" : url.trim();
+        while (value.endsWith("/")) value = value.substring(0, value.length() - 1);
+        return value;
     }
 
     private boolean hasType(String type) {
@@ -1434,8 +1502,17 @@ public class McpManager {
         headers.put("Content-Type", "application/json");
         headers.put("Accept", "application/json, text/event-stream");
         headers.put("MCP-Protocol-Version", "2024-11-05");
-        if (server.token != null && !server.token.isEmpty()) {
-            headers.put("Authorization", "Bearer " + server.token);
+        String bearer = server.token;
+        if ("google".equals(server.auth)) {
+            try {
+                bearer = GoogleDriveAuth.token(context, server.account);
+            } catch (Exception e) {
+                throw new Exception("Google Drive: "
+                        + (e.getMessage() == null ? "нужно подключить аккаунт" : e.getMessage()));
+            }
+        }
+        if (bearer != null && !bearer.isEmpty()) {
+            headers.put("Authorization", "Bearer " + bearer);
         }
         String session = sessionIds.get(server.id);
         if (session != null && !session.isEmpty()) {
@@ -1448,17 +1525,27 @@ public class McpManager {
         if (sessionHeader != null && !sessionHeader.isEmpty()) {
             sessionIds.put(server.id, sessionHeader);
         }
-        if (response.code < 200 || response.code >= 300) {
-            throw new Exception("MCP HTTP " + response.code);
-        }
         String raw = response.text().trim();
-        if (raw.isEmpty()) return new JSONObject();
-        JSONObject json;
-        if (raw.startsWith("event:") || raw.startsWith("data:")) {
-            json = parseSse(raw);
-        } else {
-            json = new JSONObject(raw);
+        JSONObject json = null;
+        if (!raw.isEmpty()) {
+            try {
+                json = raw.startsWith("event:") || raw.startsWith("data:")
+                        ? parseSse(raw) : new JSONObject(raw);
+            } catch (Exception ignored) {
+                // The status error below will include the raw body.
+            }
         }
+        // Google Drive MCP currently returns HTTP 403 for a successful
+        // tools/list response (valid JSON-RPC result in the body).
+        boolean googleQuirk = response.code == 403 && json != null
+                && json.has("result");
+        if ((response.code < 200 || response.code >= 300) && !googleQuirk) {
+            String detail = raw;
+            if (detail.length() > 600) detail = detail.substring(0, 600) + "…";
+            throw new Exception("MCP HTTP " + response.code
+                    + (detail.isEmpty() ? "" : ": " + detail));
+        }
+        if (json == null) return new JSONObject();
         if (json.has("error")) {
             JSONObject error = json.optJSONObject("error");
             throw new Exception(error == null ? "MCP error" : error.optString("message", "MCP error"));

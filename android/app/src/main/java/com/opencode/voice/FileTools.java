@@ -549,7 +549,8 @@ public final class FileTools {
                 return type.startsWith("text/") || type.contains("pdf")
                         || type.contains("word") || type.contains("document")
                         || type.contains("sheet") || type.contains("presentation")
-                        || type.contains("rtf") || type.contains("csv");
+                        || type.contains("opendocument") || type.contains("rtf")
+                        || type.contains("csv");
             case "archive":
                 return type.contains("zip") || type.contains("rar")
                         || type.contains("7z") || type.contains("tar")
@@ -639,6 +640,18 @@ public final class FileTools {
         String mime = resolver.getType(uri);
         if (mime == null || mime.isEmpty()) {
             mime = guessMime(name);
+        }
+        if (DocumentIO.isLegacyDoc(name, mime)) {
+            return "Файл .doc не поддерживается. Сохраните его как .docx и повторите.";
+        }
+        if (DocumentIO.isReadable(name, mime)) {
+            try (InputStream is = resolver.openInputStream(uri)) {
+                String text = DocumentIO.read(context, is, name, mime, DocumentIO.MAX_READ_CHARS);
+                return "Файл: " + name + " (" + mime + ")\n\n" + text;
+            } catch (Exception e) {
+                return "TOOL_ERROR: не удалось прочитать " + name
+                        + ": " + (e.getMessage() == null ? e.toString() : e.getMessage());
+            }
         }
         if (!isTextMime(mime, name)) {
             return "Файл не текстовый: " + name + " (" + mime + ").\n"
@@ -758,12 +771,18 @@ public final class FileTools {
     }
 
     private static String guessMime(String name) {
+        String documentMime = DocumentIO.mimeForName(name);
+        if (!"application/octet-stream".equals(documentMime)) return documentMime;
         String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".txt") || lower.endsWith(".log")) return "text/plain";
         if (lower.endsWith(".json")) return "application/json";
         if (lower.endsWith(".csv")) return "text/csv";
         if (lower.endsWith(".md")) return "text/markdown";
         if (lower.endsWith(".xml")) return "text/xml";
+        if (lower.endsWith(".docx") || lower.endsWith(".docm")) {
+            return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        }
+        if (lower.endsWith(".doc")) return "application/msword";
         return "application/octet-stream";
     }
 
@@ -1084,15 +1103,25 @@ public final class FileTools {
         if (folder.findFile(cleanName) != null) {
             throw new Exception("файл уже существует; используйте device_file_write");
         }
-        String mime = guessMime(cleanName);
+        String mime = DocumentIO.mimeForName(cleanName);
+        boolean structured = DocumentIO.isWritable(cleanName, mime);
+        if (!structured && DocumentIO.canCreateText(cleanName)) {
+            mime = "text/plain";
+        }
+        if (!structured && !"text/plain".equals(mime)) {
+            throw new Exception("формат не поддерживается для создания: " + cleanName
+                    + ". Используйте текст, DOCX, XLSX, PDF, HTML или RTF.");
+        }
+        byte[] data = structured
+                ? DocumentIO.bytesFor(context, cleanName, mime, content)
+                : content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         DocumentFile file = folder.createFile(mime, cleanName);
         if (file == null) {
             throw new Exception("не удалось создать файл. Проверьте, что папка добавлена "
                     + "с разрешением на запись: удалите её в настройках файлов и добавьте заново.");
         }
         try {
-            writeBytesToUri(context, file.getUri(),
-                    content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            writeBytesToUri(context, file.getUri(), data);
         } catch (Exception e) {
             try {
                 file.delete();
@@ -1104,7 +1133,7 @@ public final class FileTools {
         WriteInfo info = new WriteInfo();
         info.uri = file.getUri().toString();
         info.name = file.getName() == null ? cleanName : file.getName();
-        info.size = content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        info.size = data.length;
         info.created = true;
         info.diff = diffSummary(null, content);
         return info;
@@ -1203,14 +1232,16 @@ public final class FileTools {
         String name = displayName(context, uri);
         String mime = context.getContentResolver().getType(uri);
         if (mime == null || mime.isEmpty()) mime = guessMime(name);
-        if (!isTextMime(mime, name)) {
-            throw new Exception("файл не текстовый: " + name + " (" + mime + ")");
+        if (!DocumentIO.isWritable(name, mime) && !isTextMime(mime, name)) {
+            throw new Exception("формат не поддерживается для записи: " + name + " (" + mime + ")");
         }
         String oldText = readTextValue(context, uri, MAX_INLINE_READ_BYTES);
+        byte[] data = DocumentIO.isWritable(name, mime)
+                ? DocumentIO.bytesFor(context, name, mime, content)
+                : content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         BackupInfo backup = backupFile(context, uri);
         try {
-            writeBytesToUri(context, uri,
-                    content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            writeBytesToUri(context, uri, data);
         } catch (Exception e) {
             if (backup != null) {
                 try {
@@ -1225,7 +1256,7 @@ public final class FileTools {
         info.uri = uri.toString();
         info.name = name;
         info.backupId = backup == null ? "" : backup.id;
-        info.size = content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        info.size = data.length;
         info.diff = diffSummary(oldText, content);
         return info;
     }
@@ -1450,6 +1481,12 @@ public final class FileTools {
             String name = displayName(context, uri);
             String mime = context.getContentResolver().getType(uri);
             if (mime == null || mime.isEmpty()) mime = guessMime(name);
+            if (DocumentIO.isReadable(name, mime)) {
+                try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+                    if (is == null) return null;
+                    return DocumentIO.read(context, is, name, mime, (int) Math.min(max, 100_000));
+                }
+            }
             if (!isTextMime(mime, name)) return null;
             long size = sizeOf(context, uri);
             if (size > max) return null;

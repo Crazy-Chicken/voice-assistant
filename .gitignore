@@ -34,3 +34,6 @@ opencode.json
 
 # local UI previews
 tmp-ui/
+
+# Google OAuth client downloads (never commit)
+client_secret_*.json
