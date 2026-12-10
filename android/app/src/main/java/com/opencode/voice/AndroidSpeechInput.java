@@ -48,14 +48,14 @@ public class AndroidSpeechInput implements SpeechInput, RecognitionListener {
     public void start() {
         mainHandler.post(() -> {
             forceNoSco = false;
-            startInternal(false, 0);
+            startInternal(false, SpeechInput.pauseMs(context));
         });
     }
 
     public void start(boolean offline) {
         mainHandler.post(() -> {
             forceNoSco = false;
-            startInternal(offline, 0);
+            startInternal(offline, SpeechInput.pauseMs(context));
         });
     }
 

@@ -53,6 +53,8 @@ public class ChatStore {
         public boolean loaded;
         public String summary = "";
         public int summaryUpTo = 0;
+        public boolean hidden = false;
+        public String parentSessionId = "";
         public final ArrayList<Message> messages = new ArrayList<>();
 
         public Session(String id, String title) {
@@ -68,10 +70,12 @@ public class ChatStore {
     private static final String KEY = "chatSessions";
 
     private final SharedPreferences prefs;
+    private final AppDatabase database;
     private final ArrayList<Session> sessions = new ArrayList<>();
 
     public ChatStore(Context context) {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        database = AppDatabase.get(context);
         load();
     }
 
@@ -81,7 +85,10 @@ public class ChatStore {
     }
 
     public List<Session> list() {
-        ArrayList<Session> copy = new ArrayList<>(sessions);
+        ArrayList<Session> copy = new ArrayList<>();
+        for (Session session : sessions) {
+            if (!session.hidden) copy.add(session);
+        }
         copy.sort(Comparator.comparingLong((Session s) -> s.updatedAt).reversed());
         return copy;
     }
@@ -97,16 +104,33 @@ public class ChatStore {
     public Session create(String title) {
         Session session = new Session(newSessionId(), title);
         sessions.add(session);
-        save();
+        database.insertSession(session);
+        savePrefs();
+        return session;
+    }
+
+    public Session createChild(String parentSessionId, String title) {
+        Session session = new Session(newSessionId(), title);
+        session.hidden = true;
+        session.parentSessionId = parentSessionId == null ? "" : parentSessionId;
+        sessions.add(session);
+        database.insertSession(session);
+        database.pruneHiddenSessions(100);
+        savePrefs();
         return session;
     }
 
     public Session ensure(String id) {
         Session session = get(id);
         if (session != null) return session;
+        Session stored = id == null || id.isEmpty() ? null : database.loadSession(id);
+        if (stored != null) {
+            sessions.add(stored);
+            return stored;
+        }
         session = new Session(id == null || id.isEmpty() ? newSessionId() : id, DEFAULT_TITLE);
         sessions.add(session);
-        save();
+        database.insertSession(session);
         return session;
     }
 
@@ -116,17 +140,20 @@ public class ChatStore {
 
     public void append(String id, String role, String content, String agentRunId) {
         Session session = ensure(id);
+        id = session.id;
         Message message = new Message(role, content, System.currentTimeMillis());
         message.agentRunId = agentRunId == null ? "" : agentRunId;
         session.messages.add(message);
-        session.messageCount = session.messages.size();
+        int count = database.appendMessage(id, message);
+        session.messageCount = count > 0 ? count : session.messages.size();
         session.preview = previewOf(content);
         session.updatedAt = System.currentTimeMillis();
         session.loaded = true;
         if (DEFAULT_TITLE.equals(session.title) && "user".equals(role)) {
             session.title = titleFromText(content);
         }
-        save();
+        database.updateSessionMeta(session);
+        savePrefs();
     }
 
     public boolean hasAssistantForRun(String sessionId, String runId) {
@@ -159,6 +186,7 @@ public class ChatStore {
     public void insertMessage(String id, String role, String content,
                               String agentRunId, long createdAt) {
         Session session = ensure(id);
+        id = session.id;
         Message message = new Message(role, content,
                 createdAt > 0 ? createdAt : System.currentTimeMillis());
         message.agentRunId = agentRunId == null ? "" : agentRunId;
@@ -170,8 +198,9 @@ public class ChatStore {
             }
         }
         session.messages.add(index, message);
-        session.messageCount = session.messages.size();
-        if (index == session.messages.size() - 1) {
+        int count = database.insertMessageAt(id, message, index);
+        session.messageCount = count > 0 ? count : session.messages.size();
+        if (index >= session.messages.size() - 1) {
             session.preview = previewOf(content);
         }
         session.updatedAt = Math.max(session.updatedAt, message.createdAt);
@@ -179,7 +208,8 @@ public class ChatStore {
         if (DEFAULT_TITLE.equals(session.title) && "user".equals(role)) {
             session.title = titleFromText(content);
         }
-        save();
+        database.updateSessionMeta(session);
+        savePrefs();
     }
 
     public void appendAttachment(String id, String role, String content,
@@ -189,16 +219,20 @@ public class ChatStore {
             return;
         }
         Session session = ensure(id);
-        session.messages.add(new Message(role, content, System.currentTimeMillis(),
-                attachment.uri, attachment.name, attachment.mime));
-        session.messageCount = session.messages.size();
+        id = session.id;
+        Message message = new Message(role, content, System.currentTimeMillis(),
+                attachment.uri, attachment.name, attachment.mime);
+        session.messages.add(message);
+        int count = database.appendMessage(id, message);
+        session.messageCount = count > 0 ? count : session.messages.size();
         session.preview = previewOf(content);
         session.updatedAt = System.currentTimeMillis();
         session.loaded = true;
         if (DEFAULT_TITLE.equals(session.title) && "user".equals(role)) {
             session.title = titleFromText(content);
         }
-        save();
+        database.updateSessionMeta(session);
+        savePrefs();
     }
 
     public void rename(String id, String title) {
@@ -208,12 +242,15 @@ public class ChatStore {
         if (value.isEmpty()) return;
         session.title = value.length() > 120 ? value.substring(0, 120) : value;
         session.updatedAt = System.currentTimeMillis();
-        save();
+        database.updateSessionMeta(session);
+        savePrefs();
     }
 
     public void delete(String id) {
         sessions.removeIf(session -> session.id.equals(id));
-        save();
+        database.deleteSession(id);
+        database.deleteChildSessions(id);
+        savePrefs();
     }
 
     public void updateTitle(String id, String title) {
@@ -223,7 +260,8 @@ public class ChatStore {
         if (value.isEmpty()) return;
         session.title = value.length() > 120 ? value.substring(0, 120) : value;
         session.updatedAt = System.currentTimeMillis();
-        save();
+        database.updateSessionMeta(session);
+        savePrefs();
     }
 
     public void updateSummary(String id, String summary, int summaryUpTo) {
@@ -232,7 +270,8 @@ public class ChatStore {
         session.summary = summary == null ? "" : summary.trim();
         session.summaryUpTo = Math.max(0, summaryUpTo);
         session.updatedAt = System.currentTimeMillis();
-        save();
+        database.updateSessionMeta(session);
+        savePrefs();
     }
 
     public static String newSessionId() {
@@ -259,6 +298,20 @@ public class ChatStore {
     }
 
     private void load() {
+        if (database.isMigrated("chat")) {
+            sessions.addAll(database.loadSessions());
+            return;
+        }
+        loadPrefs();
+        try {
+            database.saveSessions(sessions);
+        } catch (Exception ignored) {
+            // keep prefs as fallback if SQLite is temporarily unavailable
+        }
+        database.markMigrated("chat");
+    }
+
+    private void loadPrefs() {
         String raw = prefs.getString(KEY, "");
         if (raw == null || raw.isEmpty()) return;
         try {
@@ -276,6 +329,8 @@ public class ChatStore {
                 session.loaded = object.optBoolean("loaded", true);
                 session.summary = object.optString("summary", "");
                 session.summaryUpTo = object.optInt("summaryUpTo", 0);
+                session.hidden = object.optBoolean("hidden", false);
+                session.parentSessionId = object.optString("parentSessionId", "");
                 JSONArray messages = object.optJSONArray("messages");
                 if (messages != null) {
                     for (int j = 0; j < messages.length(); j++) {
@@ -300,7 +355,7 @@ public class ChatStore {
         }
     }
 
-    private void save() {
+    private void savePrefs() {
         JSONArray array = new JSONArray();
         for (Session session : sessions) {
             try {
@@ -314,6 +369,10 @@ public class ChatStore {
                 object.put("loaded", session.loaded);
                 object.put("summary", session.summary == null ? "" : session.summary);
                 object.put("summaryUpTo", session.summaryUpTo);
+                if (session.hidden) object.put("hidden", true);
+                if (!session.parentSessionId.isEmpty()) {
+                    object.put("parentSessionId", session.parentSessionId);
+                }
                 JSONArray messages = new JSONArray();
                 for (Message message : session.messages) {
                     JSONObject item = new JSONObject();

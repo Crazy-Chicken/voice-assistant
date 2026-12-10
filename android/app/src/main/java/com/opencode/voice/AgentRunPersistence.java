@@ -44,6 +44,7 @@ public final class AgentRunPersistence {
             root.put("steps", run.steps);
             String raw = root.toString();
             if (raw.length() > MAX_CHARS) return false;
+            AppDatabase.get(context).saveCheckpoint(run.id, raw);
             File dir = dir(context);
             File target = new File(dir, safeId(run.id) + ".json");
             File temp = new File(dir, safeId(run.id) + ".tmp");
@@ -68,21 +69,34 @@ public final class AgentRunPersistence {
 
     public static boolean has(Context context, String runId) {
         if (runId == null || runId.isEmpty()) return false;
-        return new File(dir(context), safeId(runId) + ".json").exists();
+        if (new File(dir(context), safeId(runId) + ".json").exists()) return true;
+        return !AppDatabase.get(context).loadCheckpoint(runId).isEmpty();
     }
 
     public static Snapshot load(Context context, String runId) {
         if (runId == null || runId.isEmpty()) return null;
         File file = new File(dir(context), safeId(runId) + ".json");
-        if (!file.exists()) return null;
-        try {
-            StringBuilder raw = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(file), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) raw.append(line);
+        if (file.exists()) {
+            try {
+                StringBuilder raw = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        new FileInputStream(file), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) raw.append(line);
+                }
+                Snapshot snapshot = parse(raw.toString());
+                if (snapshot != null) return snapshot;
+            } catch (Exception ignored) {
+                // fall through to the SQLite checkpoint
             }
-            JSONObject root = new JSONObject(raw.toString());
+        }
+        return parse(AppDatabase.get(context).loadCheckpoint(runId));
+    }
+
+    private static Snapshot parse(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject(raw);
             JSONArray messages = root.optJSONArray("messages");
             if (messages == null || messages.length() == 0) return null;
             Snapshot snapshot = new Snapshot();
@@ -104,6 +118,7 @@ public final class AgentRunPersistence {
         new File(dir, safeId(runId) + ".json").delete();
         //noinspection ResultOfMethodCallIgnored
         new File(dir, safeId(runId) + ".tmp").delete();
+        AppDatabase.get(context).deleteCheckpoint(runId);
     }
 
     private static File dir(Context context) {

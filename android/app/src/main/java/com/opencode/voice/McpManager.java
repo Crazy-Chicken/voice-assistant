@@ -7,6 +7,12 @@ import android.text.Html;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -65,7 +71,8 @@ public class McpManager {
                 object.put("name", name);
                 object.put("type", type);
                 object.put("url", url == null ? "" : url);
-                object.put("token", token == null ? "" : token);
+                object.put("token", token == null || token.isEmpty()
+                        ? "" : SecureKeyStore.encrypt(token));
                 object.put("description", description == null ? "" : description);
                 object.put("enabled", enabled);
             } catch (Exception ignored) {
@@ -80,7 +87,7 @@ public class McpManager {
             server.name = object.optString("name", "MCP");
             server.type = object.optString("type", TYPE_HTTP);
             server.url = object.optString("url", "");
-            server.token = object.optString("token", "");
+            server.token = SecureKeyStore.decrypt(object.optString("token", ""));
             server.description = object.optString("description", "");
             server.enabled = object.optBoolean("enabled", true);
             return server;
@@ -365,6 +372,11 @@ public class McpManager {
                             schema());
                     toolRefs.put("device_current_time",
                             ref(server, "device_current_time", TYPE_ACTIONS));
+                    addTool(tools, server, "device_snapshot",
+                            "Краткий снимок состояния телефона: батарея, сеть и текущее время.",
+                            schema());
+                    toolRefs.put("device_snapshot",
+                            ref(server, "device_snapshot", TYPE_ACTIONS));
                     addTool(tools, server, "device_add_calendar_event",
                             "Открыть окно создания события календаря с заполненными названием, временем и описанием. Пользователь подтверждает сохранение.",
                             schema("title", "string", "Название события", true,
@@ -392,6 +404,11 @@ public class McpManager {
                             schema("query", "string", "Поисковый запрос", true,
                                     "limit", "integer", "Количество результатов, 1–8", false));
                     toolRefs.put("web_search", ref(server, "web_search", TYPE_SEARCH));
+                    addTool(tools, server, "web_fetch",
+                            "Открыть веб-страницу по http(s)-ссылке и вернуть читаемый текст.",
+                            schema("url", "string", "Полная ссылка http:// или https://", true,
+                                    "max_chars", "integer", "Лимит символов, 1000–20000", false));
+                    toolRefs.put("web_fetch", ref(server, "web_fetch", TYPE_SEARCH));
                 } else if (TYPE_CURRENCY.equals(server.type)) {
                     addTool(tools, server, "currency_convert",
                             "Узнать курс валюты и пересчитать сумму.",
@@ -421,7 +438,10 @@ public class McpManager {
         }
         try {
             if (TYPE_WEATHER.equals(ref.builtin)) return weather(arguments);
-            if (TYPE_SEARCH.equals(ref.builtin)) return webSearch(arguments);
+            if (TYPE_SEARCH.equals(ref.builtin)) {
+                return "web_fetch".equals(ref.remoteName)
+                        ? webFetch(arguments) : webSearch(arguments);
+            }
             if (TYPE_CURRENCY.equals(ref.builtin)) return currency(arguments);
             if (TYPE_LOCATION.equals(ref.builtin)) return currentLocation();
             if (TYPE_FILES.equals(ref.builtin)) return files(ref, arguments);
@@ -431,6 +451,31 @@ public class McpManager {
         } catch (Exception e) {
             return "TOOL_ERROR: " + (e.getMessage() == null ? e.toString() : e.getMessage());
         }
+    }
+
+    /** Namespaced action for custom MCP tools; built-ins keep ToolCatalog actions. */
+    public synchronized String actionFor(String toolName) {
+        ToolRef ref = toolRefs.get(toolName);
+        if (ref != null && ref.server != null && ref.builtin != null
+                && ref.builtin.isEmpty() && !ref.server.isBuiltin()) {
+            return "mcp." + safeSegment(ref.server.id) + "." + safeSegment(ref.remoteName);
+        }
+        return ToolCatalog.actionOf(toolName);
+    }
+
+    /** Permission resource for a tool call. MCP resources are server/tool pairs. */
+    public synchronized String resourceFor(String toolName, org.json.JSONObject args) {
+        ToolRef ref = toolRefs.get(toolName);
+        if (ref != null && ref.server != null && ref.builtin != null
+                && ref.builtin.isEmpty() && !ref.server.isBuiltin()) {
+            return "mcp:" + ref.server.id + "/" + ref.remoteName;
+        }
+        return ToolCatalog.resourceOf(toolName, args);
+    }
+
+    private static String safeSegment(String value) {
+        if (value == null || value.isEmpty()) return "unknown";
+        return value.replaceAll("[^a-zA-Z0-9_-]", "_");
     }
 
     /** Permission group for a tool: custom MCP tools share their server policy. */
@@ -456,17 +501,24 @@ public class McpManager {
         int version = prefs.getInt("defaultsVersion", 0);
         String raw = prefs.getString(KEY, null);
         boolean existed = raw != null;
+        boolean migratedTokens = false;
         if (raw != null) {
             try {
                 JSONArray array = new JSONArray(raw);
                 for (int i = 0; i < array.length(); i++) {
                     JSONObject object = array.optJSONObject(i);
-                    if (object != null) servers.add(Server.fromJson(object));
+                    if (object == null) continue;
+                    String storedToken = object.optString("token", "");
+                    if (!storedToken.isEmpty() && !storedToken.startsWith("v1:")) {
+                        migratedTokens = true;
+                    }
+                    servers.add(Server.fromJson(object));
                 }
             } catch (Exception ignored) {
                 // fall through to defaults
             }
         }
+        if (migratedTokens) save();
         if (!existed && servers.isEmpty()) {
             addDefaultServers();
         } else {
@@ -872,6 +924,10 @@ public class McpManager {
                     return DeviceTools.networkStatus(context);
                 case "device_current_time":
                     return DeviceTools.currentTime();
+                case "device_snapshot":
+                    return "Батарея:\n" + DeviceTools.batteryStatus(context)
+                            + "\n\nСеть:\n" + DeviceTools.networkStatus(context)
+                            + "\n\nВремя:\n" + DeviceTools.currentTime();
                 case "device_add_calendar_event":
                     return DeviceTools.addCalendarEvent(context,
                             args.optString("title", ""),
@@ -958,6 +1014,174 @@ public class McpManager {
             }
         }
         return out.toString();
+    }
+
+    private String webFetch(JSONObject args) throws Exception {
+        String raw = args.optString("url", "").trim();
+        if (raw.isEmpty()) return "TOOL_ERROR: укажите url";
+        java.net.URI uri;
+        try {
+            uri = java.net.URI.create(raw);
+        } catch (Exception e) {
+            return "TOOL_ERROR: некорректная ссылка";
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            return "TOOL_ERROR: поддерживаются только http и https";
+        }
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) return "TOOL_ERROR: в ссылке нет домена";
+        if (privateHost(host)) {
+            return "TOOL_ERROR: локальные и служебные адреса запрещены";
+        }
+        int maxChars = Math.max(1_000, Math.min(20_000, args.optInt("max_chars", 12_000)));
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", "Mozilla/5.0 (Linux; Android 14) VoiceAssistant/0.1");
+        headers.put("Accept", "text/html,application/xhtml+xml,text/plain,application/json");
+        HttpRetry.Response response = safeFetch(raw, headers);
+        if (response.code < 200 || response.code >= 300) {
+            return "TOOL_ERROR: HTTP " + response.code;
+        }
+        String type = response.contentType == null ? "" : response.contentType.toLowerCase(Locale.ROOT);
+        String body = response.text();
+        if (body.length() > 500_000) body = body.substring(0, 500_000);
+        String title = "";
+        String text;
+        if (type.contains("html") || body.trim().startsWith("<")) {
+            body = body.replaceAll("(?is)<script\\b[^>]*>.*?</script>", " ")
+                    .replaceAll("(?is)<style\\b[^>]*>.*?</style>", " ")
+                    .replaceAll("(?is)<noscript\\b[^>]*>.*?</noscript>", " ");
+            java.util.regex.Matcher titleMatcher = java.util.regex.Pattern.compile(
+                    "<title[^>]*>(.*?)</title>",
+                    java.util.regex.Pattern.CASE_INSENSITIVE
+                            | java.util.regex.Pattern.DOTALL).matcher(body);
+            if (titleMatcher.find()) title = stripHtml(titleMatcher.group(1));
+            text = stripHtml(body);
+        } else {
+            text = body;
+        }
+        text = text.replaceAll("[ \\t\\x0B\\f\\r]+", " ")
+                .replaceAll("\\n\\s*\\n\\s*\\n+", "\n\n")
+                .trim();
+        if (text.isEmpty()) return "Страница не содержит текста: " + raw;
+        boolean truncated = false;
+        if (text.length() > maxChars) {
+            text = text.substring(0, maxChars);
+            truncated = true;
+        }
+        StringBuilder out = new StringBuilder();
+        out.append("URL: ").append(raw).append('\n');
+        if (!title.isEmpty()) out.append("Заголовок: ").append(title).append('\n');
+        out.append('\n').append(text);
+        if (truncated) out.append("\n...[текст обрезан до ").append(maxChars)
+                .append(" символов]");
+        return out.toString();
+    }
+
+    private static HttpRetry.Response safeFetch(String raw,
+                                                Map<String, String> headers)
+            throws IOException {
+        String current = raw;
+        for (int redirect = 0; redirect < 6; redirect++) {
+            java.net.URI uri;
+            try {
+                uri = java.net.URI.create(current);
+            } catch (Exception e) {
+                throw new IOException("некорректная ссылка");
+            }
+            String scheme = uri.getScheme() == null ? ""
+                    : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                throw new IOException("поддерживаются только http и https");
+            }
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) throw new IOException("в ссылке нет домена");
+            if (privateHost(host)) throw new IOException("локальные адреса запрещены");
+
+            HttpURLConnection connection = (HttpURLConnection) new URL(current).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(15_000);
+            connection.setReadTimeout(25_000);
+            connection.setRequestMethod("GET");
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                connection.setRequestProperty(header.getKey(), header.getValue());
+            }
+            int code = connection.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String location = connection.getHeaderField("Location");
+                connection.disconnect();
+                if (location == null || location.isEmpty()) {
+                    throw new IOException("редирект без Location");
+                }
+                current = new URL(new URL(current), location).toString();
+                continue;
+            }
+            InputStream stream = code >= 200 && code < 300
+                    ? connection.getInputStream() : connection.getErrorStream();
+            byte[] body = readLimited(stream, 500_000);
+            Map<String, String> responseHeaders = new LinkedHashMap<>();
+            String contentType = connection.getContentType();
+            responseHeaders.put("content-type", contentType == null ? "" : contentType);
+            HttpRetry.Response response = new HttpRetry.Response(
+                    code, body, contentType, responseHeaders);
+            connection.disconnect();
+            return response;
+        }
+        throw new IOException("слишком много редиректов");
+    }
+
+    private static byte[] readLimited(InputStream stream, int max) throws IOException {
+        if (stream == null) return new byte[0];
+        try (InputStream input = stream;
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[16 * 1024];
+            int total = 0;
+            int read;
+            while ((read = input.read(buffer)) > 0) {
+                int keep = Math.min(read, max - total);
+                if (keep > 0) output.write(buffer, 0, keep);
+                total += keep;
+                if (total >= max) break;
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private static boolean privateHost(String host) {
+        String value = host.toLowerCase(Locale.ROOT);
+        if ("localhost".equals(value) || value.endsWith(".localhost")
+                || value.endsWith(".local") || value.endsWith(".internal")) {
+            return true;
+        }
+        try {
+            for (InetAddress address : InetAddress.getAllByName(host)) {
+                if (!publicAddress(address)) return true;
+            }
+        } catch (Exception ignored) {
+            // DNS errors are reported by the connection attempt
+        }
+        return false;
+    }
+
+    private static boolean publicAddress(InetAddress address) {
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress()
+                || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                || address.isMulticastAddress()) {
+            return false;
+        }
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 4) {
+            int first = bytes[0] & 0xff;
+            int second = bytes[1] & 0xff;
+            if (first == 0 || first == 100 && second >= 64 && second <= 127
+                    || first == 198 && (second == 18 || second == 19)) {
+                return false;
+            }
+        } else if (bytes.length == 16) {
+            int first = bytes[0] & 0xff;
+            if ((first & 0xfe) == 0xfc) return false;
+        }
+        return true;
     }
 
     private String webSearch(JSONObject args) throws Exception {

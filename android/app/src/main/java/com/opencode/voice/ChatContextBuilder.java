@@ -135,8 +135,7 @@ public final class ChatContextBuilder {
     }
 
     private static int estimateTokens(String text) {
-        if (text == null || text.isEmpty()) return 0;
-        return Math.max(1, text.length() / 3);
+        return TokenEstimator.estimate(text);
     }
 
     private static String summarize(List<ChatStore.Message> history, int endExclusive) {

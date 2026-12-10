@@ -37,10 +37,19 @@ public class AgentRunStore {
         public long at = System.currentTimeMillis();
     }
 
+    public static class ToolCall {
+        public String name = "";
+        public String status = "";
+        public String resultPreview = "";
+        public long startedAt = 0;
+        public long finishedAt = 0;
+    }
+
     public static class Run {
         public String id = "";
         public String sessionId = "";
         public String parentRunId = "";
+        public String agentId = "";
         public String goal = "";
         public String mode = "agent";
         public String status = STATUS_RUNNING;
@@ -72,11 +81,13 @@ public class AgentRunStore {
     private static final String KEY = "runs";
     private final SharedPreferences prefs;
     private final Context context;
+    private final AppDatabase database;
     private final ArrayList<Run> runs = new ArrayList<>();
 
     public AgentRunStore(Context context) {
         this.context = context.getApplicationContext();
         prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        database = AppDatabase.get(this.context);
         load();
     }
 
@@ -86,6 +97,11 @@ public class AgentRunStore {
     }
 
     public synchronized Run start(String sessionId, String goal, String mode) {
+        return start(sessionId, goal, mode, "");
+    }
+
+    public synchronized Run start(String sessionId, String goal, String mode,
+                                  String profileId) {
         for (Run existing : runs) {
             if (existing.isActive() && sessionId.equals(existing.sessionId)) {
                 existing.status = STATUS_INTERRUPTED;
@@ -97,6 +113,8 @@ public class AgentRunStore {
         Run run = new Run();
         run.id = "run_" + UUID.randomUUID().toString().replace("-", "");
         run.sessionId = sessionId == null ? "" : sessionId;
+        run.agentId = profileId == null || profileId.isEmpty()
+                ? AgentProfileStore.profileIdForMode(mode) : profileId;
         run.goal = goal == null ? "" : goal.trim();
         run.mode = mode == null || mode.isEmpty() ? "agent" : mode;
         run.status = STATUS_PLANNING;
@@ -112,6 +130,7 @@ public class AgentRunStore {
         run.id = "run_" + UUID.randomUUID().toString().replace("-", "");
         run.sessionId = sessionId == null ? "" : sessionId;
         run.parentRunId = parentRunId == null ? "" : parentRunId;
+        run.agentId = mode == null || mode.isEmpty() ? AgentProfileStore.EXPLORE : mode;
         run.goal = goal == null ? "" : goal.trim();
         run.mode = mode == null || mode.isEmpty() ? "explore" : mode;
         run.status = STATUS_RUNNING;
@@ -176,7 +195,24 @@ public class AgentRunStore {
         while (run.events.size() > 200) run.events.remove(0);
         run.updatedAt = event.at;
         AgentAuditLog.record(context, run.id, event.type, event.text);
+        database.appendRunEvent(run.id, event.type, event.text, event.at);
         update(run);
+    }
+
+    public synchronized List<ToolCall> toolCalls(String runId) {
+        return database.loadToolCalls(runId, 20);
+    }
+
+    public synchronized long beginToolCall(Run run, String name,
+                                           org.json.JSONObject args, long startedAt) {
+        if (run == null) return 0;
+        return database.beginToolCall(run.id, name,
+                args == null ? "" : args.toString(), startedAt);
+    }
+
+    public synchronized void finishToolCall(long id, String result, String status,
+                                            long finishedAt) {
+        database.finishToolCall(id, result, status, finishedAt);
     }
 
     public synchronized void addArtifact(Run run, String name, String uri, String action) {
@@ -195,11 +231,16 @@ public class AgentRunStore {
         run.artifacts.add(artifact);
         while (run.artifacts.size() > 30) run.artifacts.remove(0);
         run.updatedAt = artifact.at;
+        database.appendArtifact(run.id, artifact.name, artifact.uri,
+                artifact.action, artifact.at);
         update(run);
     }
 
     /** Runs cannot survive process death; mark leftovers interrupted. */
     public synchronized void markInterrupted() {
+        database.markStaleToolCalls();
+        database.markStalePermissionRequests();
+        database.markStaleQuestionRequests();
         boolean changed = false;
         for (Run run : runs) {
             if (run.isActive()) {
@@ -226,9 +267,25 @@ public class AgentRunStore {
         run.completionTokens = 0;
         run.totalTokens = 0;
         run.costUsd = 0;
+        database.clearRunData(run.id);
+        update(run);
     }
 
     private void load() {
+        if (database.isMigrated("runs")) {
+            runs.addAll(database.loadRuns());
+            return;
+        }
+        loadPrefs();
+        try {
+            database.saveRuns(runs);
+        } catch (Exception ignored) {
+            // prefs remain the fallback until SQLite is available
+        }
+        database.markMigrated("runs");
+    }
+
+    private void loadPrefs() {
         String raw = prefs.getString(KEY, "");
         if (raw == null || raw.isEmpty()) return;
         try {
@@ -240,6 +297,8 @@ public class AgentRunStore {
                 run.id = object.optString("id", "");
                 run.sessionId = object.optString("sessionId", "");
                 run.parentRunId = object.optString("parentRunId", "");
+                run.agentId = object.optString("agentId",
+                        AgentProfileStore.profileIdForMode(object.optString("mode", "agent")));
                 run.goal = object.optString("goal", "");
                 run.mode = object.optString("mode", "agent");
                 run.status = object.optString("status", STATUS_RUNNING);
@@ -294,6 +353,11 @@ public class AgentRunStore {
 
     private void save() {
         while (runs.size() > 50) runs.remove(0);
+        try {
+            database.replaceRuns(runs);
+        } catch (Exception ignored) {
+            // JSON backup below remains writable
+        }
         JSONArray array = new JSONArray();
         for (Run run : runs) {
             try {
@@ -301,6 +365,7 @@ public class AgentRunStore {
                 object.put("id", run.id);
                 object.put("sessionId", run.sessionId);
                 object.put("parentRunId", run.parentRunId);
+                object.put("agentId", run.agentId);
                 object.put("goal", run.goal);
                 object.put("mode", run.mode);
                 object.put("status", run.status);

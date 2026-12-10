@@ -6,6 +6,9 @@ import android.os.Looper;
 
 import org.json.JSONArray;
 
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -25,7 +28,10 @@ public final class AgentRuntime {
     private static final AtomicBoolean CANCEL = new AtomicBoolean(false);
     private static volatile boolean running;
     private static volatile String activeRunId = "";
-    private static volatile UiListener uiListener;
+    private static final CopyOnWriteArrayList<UiListener> PERSISTENT =
+            new CopyOnWriteArrayList<>();
+    private static final CopyOnWriteArrayList<UiListener> RUN_LISTENERS =
+            new CopyOnWriteArrayList<>();
 
     private AgentRuntime() {
     }
@@ -39,15 +45,50 @@ public final class AgentRuntime {
     }
 
     public static void setUiListener(UiListener listener) {
-        uiListener = listener;
+        if (listener != null) PERSISTENT.addIfAbsent(listener);
     }
 
     public static void clearUiListener(UiListener listener) {
-        if (uiListener == listener) uiListener = null;
+        if (listener != null) PERSISTENT.remove(listener);
+    }
+
+    static int persistentListenerCountForTest() {
+        return PERSISTENT.size();
+    }
+
+    static void clearPersistentListenersForTest() {
+        PERSISTENT.clear();
+    }
+
+    private static Set<UiListener> listeners() {
+        LinkedHashSet<UiListener> all = new LinkedHashSet<>(PERSISTENT);
+        all.addAll(RUN_LISTENERS);
+        return all;
+    }
+
+    private static void notifyStatus(String text) {
+        for (UiListener listener : listeners()) listener.onStatus(text);
+    }
+
+    private static void notifyRunChanged(AgentRunStore.Run run) {
+        for (UiListener listener : listeners()) listener.onRunChanged(run);
+    }
+
+    private static void notifyToken(String text) {
+        for (UiListener listener : listeners()) listener.onToken(text);
+    }
+
+    private static void notifyTokenReset() {
+        for (UiListener listener : listeners()) listener.onTokenReset();
+    }
+
+    private static void notifyFinished(ProviderClient.Result result, String error) {
+        for (UiListener listener : listeners()) listener.onFinished(result, error);
     }
 
     public static void cancel() {
         CANCEL.set(true);
+        AgentEngine.cancelBackground();
         AgentService.update("Останавливаю агента...");
     }
 
@@ -61,19 +102,67 @@ public final class AgentRuntime {
                                 PermissionManager.Prompt permissionPrompt,
                                 UiListener listener,
                                 boolean resume) {
+        return start(context, provider, messages, sessionId, temperature, maxSteps,
+                run, store, chatStore, permissionPrompt, listener, resume, false, 0, true);
+    }
+
+    public static boolean startVoice(Context context,
+                                     ProviderStore.Provider provider,
+                                     JSONArray messages, String sessionId,
+                                     float temperature, int maxSteps,
+                                     AgentRunStore.Run run,
+                                     AgentRunStore store,
+                                     ChatStore chatStore,
+                                     PermissionManager.Prompt permissionPrompt,
+                                     UiListener listener,
+                                     long audioMs) {
+        return start(context, provider, messages, sessionId, temperature, maxSteps,
+                run, store, chatStore, permissionPrompt, listener, false, true, audioMs, true);
+    }
+
+    /** Voice turn in an existing foreground service; do not start AgentService. */
+    public static boolean startVoiceHeadless(Context context,
+                                             ProviderStore.Provider provider,
+                                             JSONArray messages, String sessionId,
+                                             float temperature, int maxSteps,
+                                             AgentRunStore.Run run,
+                                             AgentRunStore store,
+                                             ChatStore chatStore,
+                                             PermissionManager.Prompt permissionPrompt,
+                                             UiListener listener,
+                                             long audioMs) {
+        return start(context, provider, messages, sessionId, temperature, maxSteps,
+                run, store, chatStore, permissionPrompt, listener, false, true, audioMs, false);
+    }
+
+    private static boolean start(Context context,
+                                 ProviderStore.Provider provider,
+                                 JSONArray messages, String sessionId,
+                                 float temperature, int maxSteps,
+                                 AgentRunStore.Run run,
+                                 AgentRunStore store,
+                                 ChatStore chatStore,
+                                 PermissionManager.Prompt permissionPrompt,
+                                 UiListener listener,
+                                 boolean resume,
+                                 boolean voice,
+                                 long audioMs,
+                                 boolean startService) {
         synchronized (AgentRuntime.class) {
             if (running) return false;
             running = true;
             CANCEL.set(false);
             activeRunId = run == null ? "" : run.id;
-            uiListener = listener;
+            RUN_LISTENERS.clear();
+            if (listener != null) RUN_LISTENERS.add(listener);
         }
         Context app = context.getApplicationContext();
-        if (run != null) {
+        if (run != null && startService) {
             AgentService.start(app, run.sessionId, run.goal);
         }
         EXECUTOR.execute(() -> runTask(app, provider, messages, sessionId, temperature,
-                maxSteps, run, store, chatStore, permissionPrompt, resume));
+                maxSteps, run, store, chatStore, permissionPrompt, listener,
+                resume, voice, audioMs));
         return true;
     }
 
@@ -85,13 +174,15 @@ public final class AgentRuntime {
                                 AgentRunStore store,
                                 ChatStore chatStore,
                                 PermissionManager.Prompt permissionPrompt,
-                                boolean resume) {
+                                UiListener runListener,
+                                boolean resume,
+                                boolean voice,
+                                long audioMs) {
         AgentEngine.Listener engineListener = new AgentEngine.Listener() {
             @Override
             public void onStatus(String text) {
                 AgentService.update(text);
-                UiListener listener = uiListener;
-                if (listener != null) listener.onStatus(text);
+                notifyStatus(text);
             }
 
             @Override
@@ -99,20 +190,17 @@ public final class AgentRuntime {
                 if (changed != null && changed.isActive()) {
                     AgentService.update("Агент: " + changed.steps + " шаг.");
                 }
-                UiListener listener = uiListener;
-                if (listener != null) listener.onRunChanged(changed);
+                notifyRunChanged(changed);
             }
 
             @Override
             public void onToken(String text) {
-                UiListener listener = uiListener;
-                if (listener != null) listener.onToken(text);
+                notifyToken(text);
             }
 
             @Override
             public void onTokenReset() {
-                UiListener listener = uiListener;
-                if (listener != null) listener.onTokenReset();
+                notifyTokenReset();
             }
         };
 
@@ -129,7 +217,8 @@ public final class AgentRuntime {
         final ProviderClient.Result finalResult = result;
         final String finalError = error;
         MAIN.post(() -> {
-            if (run != null && chatStore != null) {
+            if (chatStore != null) {
+                String runId = run == null ? "" : run.id;
                 if (finalResult != null && !finalResult.cancelled
                         && !CANCEL.get()) {
                     if (finalResult.attachments != null) {
@@ -138,34 +227,36 @@ public final class AgentRuntime {
                                     "📎 " + attachment.name, attachment);
                         }
                     }
-                    chatStore.append(sessionId, "assistant", finalResult.text, run.id);
+                    chatStore.append(sessionId, "assistant", finalResult.text, runId);
                     SessionSummaryManager.maybeSummarize(context, chatStore, sessionId);
-                    LocalStats.record(context, false,
+                    LocalStats.record(context, voice,
                             ProviderClient.displayModel(provider),
-                            finalResult, 0, true);
+                            finalResult, audioMs, true);
                 } else if (finalResult != null && finalResult.cancelled) {
-                    chatStore.append(sessionId, "assistant", "Задача остановлена.", run.id);
+                    chatStore.append(sessionId, "assistant", "Задача остановлена.", runId);
                 } else {
                     String text = finalError.isEmpty()
                             ? "Не удалось выполнить задачу." : finalError;
                     chatStore.append(sessionId, "assistant",
-                            "Не удалось выполнить задачу: " + text, run.id);
-                    LocalStats.record(context, false,
-                            ProviderClient.displayModel(provider), null, 0, false);
+                            "Не удалось выполнить задачу: " + text, runId);
+                    LocalStats.record(context, voice,
+                            ProviderClient.displayModel(provider), null, audioMs, false);
                 }
             }
             if (finalResult != null && finalResult.cancelled) {
                 AgentService.finish("Задача остановлена");
             } else if (!finalError.isEmpty()) {
                 AgentService.finish("Ошибка: " + finalError);
+            } else if (AgentEngine.hasBackgroundWork()) {
+                AgentService.update("Фоновые помощники продолжают работу");
             } else {
                 AgentService.finish("Готово");
             }
             if (run != null) AgentRunPersistence.delete(context, run.id);
             running = false;
             activeRunId = "";
-            UiListener listener = uiListener;
-            if (listener != null) listener.onFinished(finalResult, finalError);
+            notifyFinished(finalResult, finalError);
+            if (runListener != null) RUN_LISTENERS.remove(runListener);
         });
     }
 }

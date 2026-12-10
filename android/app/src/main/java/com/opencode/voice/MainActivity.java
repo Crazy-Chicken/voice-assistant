@@ -74,7 +74,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends AppCompatActivity
-        implements PermissionManager.Prompt, AgentRuntime.UiListener {
+        implements PermissionManager.Prompt, QuestionManager.Prompt,
+        AgentRuntime.UiListener {
     private static final int REQ_AUDIO = 100;
     private static final int REQ_FILE = 200;
     private static final long MAX_ATTACHMENT_BYTES = 5L * 1024L * 1024L;
@@ -94,6 +95,12 @@ public class MainActivity extends AppCompatActivity
     private AlertDialog permissionDialog;
     private String permissionRequestId = "";
     private PermissionManager.Callback permissionCallback;
+    private AlertDialog questionDialog;
+    private String questionRequestId = "";
+    private QuestionManager.Callback questionCallback;
+    private SpeechInput approvalInput;
+    private boolean approvalListening = false;
+    private String approvalVoiceRequestId = "";
     private String currentSessionId = "";
 
     private boolean voiceMode = true;
@@ -126,6 +133,7 @@ public class MainActivity extends AppCompatActivity
     private MaterialCardView subtitleCard;
     private MaterialButton modeButton;
     private MaterialButton agentModeButton;
+    private MaterialButton agentProfileButton;
     private SwitchMaterial continuousSwitch;
     private EditText input;
     private VoiceOrbView orb;
@@ -696,6 +704,18 @@ public class MainActivity extends AppCompatActivity
         agentModeButton.setStrokeWidth(dp(1));
         agentModeButton.setOnClickListener(v -> showAgentModeDialog());
         menuScreen.addView(agentModeButton);
+
+        agentProfileButton = primaryButton("", R.drawable.ic_settings);
+        agentProfileButton.setBackgroundTintList(ColorStateList.valueOf(
+                ThemeManager.color(this, R.color.surface_high)));
+        agentProfileButton.setTextColor(ThemeManager.color(this, R.color.text));
+        agentProfileButton.setIconTint(ColorStateList.valueOf(
+                ThemeManager.color(this, R.color.text)));
+        agentProfileButton.setStrokeColor(ColorStateList.valueOf(
+                ThemeManager.color(this, R.color.outline)));
+        agentProfileButton.setStrokeWidth(dp(1));
+        agentProfileButton.setOnClickListener(v -> showAgentProfileDialog());
+        menuScreen.addView(agentProfileButton);
         updateAgentModeButton();
 
         TextView hint = new TextView(this);
@@ -791,7 +811,14 @@ public class MainActivity extends AppCompatActivity
         }
         String prefix = value.substring(1).toLowerCase(Locale.ROOT);
         List<PromptCommandStore.Command> matches = new ArrayList<>();
+        if ("compact".startsWith(prefix)) {
+            PromptCommandStore.Command builtIn = new PromptCommandStore.Command();
+            builtIn.name = "compact";
+            builtIn.description = "Сжать старую часть диалога";
+            matches.add(builtIn);
+        }
         for (PromptCommandStore.Command command : commandStore.list()) {
+            if ("compact".equalsIgnoreCase(command.name)) continue;
             if (command.name.toLowerCase(Locale.ROOT).startsWith(prefix)) {
                 matches.add(command);
             }
@@ -865,6 +892,45 @@ public class MainActivity extends AppCompatActivity
                 .show();
     }
 
+    private void showAgentProfileDialog() {
+        String current = agentProfileId();
+        String[] labels = {
+                (AgentProfileStore.ASSISTANT.equals(current) ? "✓ " : "   ")
+                        + "Ассистент · безопасные инструменты",
+                (AgentProfileStore.EXECUTOR.equals(current) ? "✓ " : "   ")
+                        + "Исполнитель · все инструменты"
+        };
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Профиль агента")
+                .setItems(labels, (dialog, which) -> {
+                    String value = which == 0
+                            ? AgentProfileStore.ASSISTANT : AgentProfileStore.EXECUTOR;
+                    prefs.edit().putString("agentProfileId", value).apply();
+                    updateAgentProfileButton();
+                    setStatus("Профиль: " + AgentProfileStore.get(this, value).name);
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private String agentProfileId() {
+        String value = prefs.getString("agentProfileId", AgentProfileStore.EXECUTOR);
+        if (AgentProfileStore.ASSISTANT.equals(value)
+                || AgentProfileStore.EXECUTOR.equals(value)) {
+            return value;
+        }
+        return AgentProfileStore.EXECUTOR;
+    }
+
+    private void updateAgentProfileButton() {
+        if (agentProfileButton == null) return;
+        boolean agent = AgentRunStore.MODE_AGENT.equals(agentModeName());
+        agentProfileButton.setVisibility(agent ? View.VISIBLE : View.GONE);
+        if (!agent) return;
+        AgentProfile profile = AgentProfileStore.get(this, agentProfileId());
+        agentProfileButton.setText("Профиль: " + profile.name + " · " + profile.description);
+    }
+
     private String modeLabel(String mode) {
         if (AgentRunStore.MODE_PLAN.equals(mode)) return "Режим плана";
         if (AgentRunStore.MODE_AGENT.equals(mode)) return "Режим агента";
@@ -881,6 +947,7 @@ public class MainActivity extends AppCompatActivity
         } else {
             agentModeButton.setText("Режим: Чат · без агентного плана");
         }
+        updateAgentProfileButton();
     }
 
     private MaterialCardView sessionCard(ChatStore.Session session) {
@@ -1104,6 +1171,39 @@ public class MainActivity extends AppCompatActivity
         activeAgentHolder = null;
         activeAgentRunId = "";
         ChatStore.Session session = currentSession();
+        int interruptedPrompts = AppDatabase.get(this).interruptedPromptCount();
+        if (interruptedPrompts > 0) {
+            MaterialCardView banner = new MaterialCardView(this);
+            banner.setCardBackgroundColor(ThemeManager.color(this, R.color.surface_high));
+            banner.setRadius(dp(16));
+            banner.setStrokeColor(ThemeManager.color(this, R.color.outline));
+            banner.setStrokeWidth(dp(1));
+            banner.setCardElevation(0);
+            LinearLayout bannerContent = new LinearLayout(this);
+            bannerContent.setOrientation(LinearLayout.VERTICAL);
+            bannerContent.setPadding(dp(14), dp(10), dp(14), dp(10));
+            TextView bannerText = new TextView(this);
+            bannerText.setText("Есть прерванные подтверждения или вопросы: "
+                    + interruptedPrompts + ". Продолжите задачу, чтобы ответить заново.");
+            bannerText.setTextSize(12);
+            bannerText.setTextColor(ThemeManager.color(this, R.color.text));
+            bannerContent.addView(bannerText);
+            MaterialButton dismiss = smallButton("Скрыть", 0);
+            LinearLayout.LayoutParams dismissLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dismissLp.topMargin = dp(6);
+            dismiss.setOnClickListener(v -> {
+                AppDatabase.get(this).dismissInterruptedPrompts();
+                renderChat(true);
+            });
+            bannerContent.addView(dismiss, dismissLp);
+            banner.addView(bannerContent, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams bannerLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            bannerLp.bottomMargin = dp(8);
+            chatContainer.addView(banner, bannerLp);
+        }
         if (session == null || session.messages.isEmpty()) {
             MaterialCardView welcome = new MaterialCardView(this);
             welcome.setCardBackgroundColor(ThemeManager.color(this, R.color.surface));
@@ -1244,6 +1344,9 @@ public class MainActivity extends AppCompatActivity
                 int limit = expanded ? Math.min(10, helpers.size()) : Math.min(2, helpers.size());
                 for (int i = 0; i < limit; i++) {
                     AgentRunStore.Run child = helpers.get(i);
+                    LinearLayout helperRow = new LinearLayout(this);
+                    helperRow.setOrientation(LinearLayout.HORIZONTAL);
+                    helperRow.setGravity(Gravity.CENTER_VERTICAL);
                     TextView item = new TextView(this);
                     String goal = child.goal == null ? "" : child.goal;
                     if (goal.length() > 120) goal = goal.substring(0, 120) + "…";
@@ -1256,7 +1359,16 @@ public class MainActivity extends AppCompatActivity
                             ? R.color.primary : R.color.text_muted));
                     item.setMaxLines(2);
                     item.setPadding(0, dp(1), 0, dp(1));
-                    content.addView(item);
+                    helperRow.addView(item, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    if (!child.isActive()
+                            && AgentRunStore.STATUS_INTERRUPTED.equals(child.status)
+                            && child.resumable) {
+                        MaterialButton resumeChild = smallButton("Продолжить", 0);
+                        resumeChild.setOnClickListener(v -> resumeAgentRun(child));
+                        helperRow.addView(resumeChild);
+                    }
+                    content.addView(helperRow);
                 }
                 if (!expanded && helpers.size() > 2) {
                     TextView more = new TextView(this);
@@ -1362,6 +1474,37 @@ public class MainActivity extends AppCompatActivity
                 empty.setTextColor(ThemeManager.color(this, R.color.text_muted));
                 empty.setPadding(0, dp(2), 0, 0);
                 content.addView(empty);
+            }
+        }
+
+        if (expanded && agentRunStore != null) {
+            List<AgentRunStore.ToolCall> calls = agentRunStore.toolCalls(run.id);
+            if (!calls.isEmpty()) {
+                TextView toolsTitle = new TextView(this);
+                toolsTitle.setText("Инструменты");
+                toolsTitle.setTextSize(12);
+                toolsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                toolsTitle.setTextColor(ThemeManager.color(this, R.color.primary));
+                toolsTitle.setPadding(0, dp(8), 0, dp(2));
+                content.addView(toolsTitle);
+                int from = Math.max(0, calls.size() - 12);
+                for (int i = from; i < calls.size(); i++) {
+                    AgentRunStore.ToolCall call = calls.get(i);
+                    TextView item = new TextView(this);
+                    StringBuilder line = new StringBuilder("• ").append(call.name)
+                            .append(" · ").append(toolStatusLabel(call.status));
+                    if (call.finishedAt > call.startedAt && call.startedAt > 0) {
+                        line.append(" · ")
+                                .append(String.format(Locale.getDefault(), "%.1f с",
+                                        (call.finishedAt - call.startedAt) / 1000.0));
+                    }
+                    item.setText(line.toString());
+                    item.setTextSize(11);
+                    item.setTextColor(ThemeManager.color(this,
+                            "ok".equals(call.status) ? R.color.text_muted : R.color.error));
+                    item.setPadding(0, dp(1), 0, dp(1));
+                    content.addView(item);
+                }
             }
         }
 
@@ -1502,6 +1645,15 @@ public class MainActivity extends AppCompatActivity
         return String.format(Locale.US, "$%.2f", usd);
     }
 
+    private String toolStatusLabel(String status) {
+        if ("ok".equals(status)) return "готово";
+        if ("error".equals(status)) return "ошибка";
+        if ("denied".equals(status)) return "запрещено";
+        if ("started".equals(status)) return "выполняется";
+        if ("unknown".equals(status)) return "неизвестно";
+        return status == null || status.isEmpty() ? "—" : status;
+    }
+
     private String agentStatusLabel(String status) {
         if (AgentRunStore.STATUS_PLANNING.equals(status)) return "планирует";
         if (AgentRunStore.STATUS_RUNNING.equals(status)) return "работает";
@@ -1545,6 +1697,8 @@ public class MainActivity extends AppCompatActivity
     public void onFinished(ProviderClient.Result result, String error) {
         runOnUiThread(() -> {
             busy = false;
+            voiceTurn = false;
+            listening = false;
             clearLiveBubble();
             chatStore.reload();
             agentRunStore.reload();
@@ -1562,6 +1716,8 @@ public class MainActivity extends AppCompatActivity
                     && result.text != null && !result.text.trim().isEmpty()) {
                 showLastExchangeSubtitles();
                 speakText(result.text);
+            } else if (voiceMode) {
+                setOrbIdle();
             }
             releaseWakeLock();
         });
@@ -1576,6 +1732,7 @@ public class MainActivity extends AppCompatActivity
             if (permissionDialog != null) {
                 resolvePermission(false, false);
             }
+            cancelApprovalVoice();
             permissionRequestId = request.id;
             permissionCallback = callback;
             String fullDiff = FileTools.fullDiffForTool(this, request.tool, request.arguments);
@@ -1590,7 +1747,7 @@ public class MainActivity extends AppCompatActivity
                             resolvePermission(false, false))
                     .setOnCancelListener(dialog -> resolvePermission(false, false));
             if (!request.isDestructive()) {
-                builder.setNeutralButton("Всегда", (dialog, which) ->
+                builder.setNeutralButton("Всегда для ресурса", (dialog, which) ->
                         resolvePermission(true, true));
             } else if (!fullDiff.isEmpty()) {
                 builder.setNeutralButton("Diff", null);
@@ -1609,6 +1766,22 @@ public class MainActivity extends AppCompatActivity
                 }
             }
             setStatus("Жду подтверждения...");
+            if (voiceMode && prefs.getBoolean(
+                    PermissionManager.PREF_VOICE_PROMPT, false)) {
+                approvalVoiceRequestId = request.id;
+                if (tts != null) {
+                    tts.speak("Нужно подтверждение: " + request.title);
+                    mainHandler.postDelayed(() -> {
+                        if (request.id.equals(approvalVoiceRequestId)
+                                && !approvalListening
+                                && (tts == null || !tts.isSpeaking())) {
+                            startApprovalListening();
+                        }
+                    }, 1500);
+                } else {
+                    startApprovalListening();
+                }
+            }
             refreshAgentRunUi(agentRunStore.latestForSession(currentSessionId));
         });
     }
@@ -1621,7 +1794,97 @@ public class MainActivity extends AppCompatActivity
         });
     }
 
+    private void startApprovalListening() {
+        if (approvalVoiceRequestId.isEmpty() || approvalListening) return;
+        approvalListening = true;
+        setStatus("Слушаю: разрешить или запретить");
+        setOrb(VoiceOrbView.State.LISTENING, "Слушаю: разрешить или запретить");
+        approvalInput = SpeechInput.create(this, new SpeechInput.Listener() {
+            @Override
+            public void onReady() {
+            }
+
+            @Override
+            public void onBeginningOfSpeech() {
+            }
+
+            @Override
+            public void onRmsChanged(float level) {
+                if (orb != null) orb.setLevel(level);
+            }
+
+            @Override
+            public void onPartialResult(String text) {
+            }
+
+            @Override
+            public void onEndOfSpeech() {
+            }
+
+            @Override
+            public void onResult(String text, long durationMs) {
+                handleApprovalAnswer(text);
+            }
+
+            @Override
+            public void onError(String message) {
+                approvalListening = false;
+                destroyApprovalInput();
+                setStatus("Не расслышал ответ. Нажмите кнопку в диалоге.");
+            }
+
+            @Override
+            public void onCanceled() {
+                approvalListening = false;
+                destroyApprovalInput();
+            }
+        });
+        try {
+            approvalInput.start();
+        } catch (Exception e) {
+            approvalListening = false;
+            destroyApprovalInput();
+        }
+    }
+
+    private void handleApprovalAnswer(String text) {
+        approvalListening = false;
+        destroyApprovalInput();
+        if (approvalVoiceRequestId.isEmpty()) return;
+        String value = text == null ? "" : text.toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-zа-яё0-9 ]", " ").trim();
+        if (value.contains("разреш") || value.contains("подтверж")
+                || value.contains("можно") || value.equals("да")
+                || value.contains("allow") || value.equals("yes")) {
+            resolvePermission(true, false);
+        } else if (value.contains("запрещ") || value.contains("нельзя")
+                || value.contains("отмен") || value.equals("нет")
+                || value.contains("deny") || value.equals("no")) {
+            resolvePermission(false, false);
+        } else {
+            setStatus("Не понял ответ. Скажите «разрешить» или «запретить».");
+        }
+    }
+
+    private void cancelApprovalVoice() {
+        approvalVoiceRequestId = "";
+        approvalListening = false;
+        destroyApprovalInput();
+    }
+
+    private void destroyApprovalInput() {
+        if (approvalInput == null) return;
+        try {
+            approvalInput.cancel();
+            approvalInput.destroy();
+        } catch (Exception ignored) {
+            // best effort
+        }
+        approvalInput = null;
+    }
+
     private void resolvePermission(boolean allow, boolean remember) {
+        cancelApprovalVoice();
         PermissionManager.Callback callback = permissionCallback;
         permissionCallback = null;
         permissionRequestId = "";
@@ -1631,6 +1894,90 @@ public class MainActivity extends AppCompatActivity
         }
         if (callback != null) {
             callback.resolve(allow, remember);
+            setStatus("Продолжаю...");
+            refreshAgentRunUi(agentRunStore.latestForSession(currentSessionId));
+        }
+    }
+
+    @Override
+    public void ask(QuestionManager.Request request, QuestionManager.Callback callback) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                callback.resolve("");
+                return;
+            }
+            if (questionDialog != null) {
+                resolveQuestion("");
+            }
+            questionRequestId = request.id;
+            questionCallback = callback;
+            MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
+                    .setTitle("Агент спрашивает")
+                    .setMessage(request.question)
+                    .setCancelable(true)
+                    .setOnCancelListener(dialog -> resolveQuestion(""));
+            if (!request.options.isEmpty()) {
+                LinearLayout body = new LinearLayout(this);
+                body.setOrientation(LinearLayout.VERTICAL);
+                body.setPadding(dp(20), dp(8), dp(20), dp(4));
+                for (final String option : request.options) {
+                    TextView optionView = new TextView(this);
+                    optionView.setText(option);
+                    optionView.setTextSize(15);
+                    optionView.setTextColor(ThemeManager.color(this, R.color.text));
+                    optionView.setPadding(dp(14), dp(12), dp(14), dp(12));
+                    optionView.setBackground(roundedBg(
+                            ThemeManager.color(this, R.color.surface_high), 16,
+                            ThemeManager.color(this, R.color.outline)));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.topMargin = dp(8);
+                    optionView.setLayoutParams(lp);
+                    optionView.setOnClickListener(v -> resolveQuestion(option));
+                    body.addView(optionView);
+                }
+                builder.setView(body)
+                        .setNegativeButton("Отмена", (dialog, which) ->
+                                resolveQuestion(""));
+            } else {
+                EditText answer = new EditText(this);
+                answer.setHint("Ответ");
+                answer.setTextSize(15);
+                answer.setPadding(dp(20), dp(8), dp(20), dp(8));
+                builder.setView(answer)
+                        .setPositiveButton("Ответить", (dialog, which) -> {
+                            String text = answer.getText() == null
+                                    ? "" : answer.getText().toString().trim();
+                            resolveQuestion(text);
+                        })
+                        .setNegativeButton("Отмена", (dialog, which) ->
+                                resolveQuestion(""));
+            }
+            questionDialog = builder.show();
+            setStatus("Жду ответа...");
+            refreshAgentRunUi(agentRunStore.latestForSession(currentSessionId));
+        });
+    }
+
+    @Override
+    public void cancel(QuestionManager.Request request) {
+        runOnUiThread(() -> {
+            if (request == null || !request.id.equals(questionRequestId)) return;
+            resolveQuestion("");
+        });
+    }
+
+    private void resolveQuestion(String answer) {
+        QuestionManager.Callback callback = questionCallback;
+        questionCallback = null;
+        questionRequestId = "";
+        if (questionDialog != null) {
+            questionDialog.dismiss();
+            questionDialog = null;
+        }
+        if (callback != null) {
+            callback.resolve(answer == null ? "" : answer);
             setStatus("Продолжаю...");
             refreshAgentRunUi(agentRunStore.latestForSession(currentSessionId));
         }
@@ -1875,6 +2222,11 @@ public class MainActivity extends AppCompatActivity
         boolean hasAttachment = (attachmentBytes != null || attachmentUri != null)
                 && !attachmentName.isEmpty();
         if (text.isEmpty() && !hasAttachment) return;
+        if (!hasAttachment && "/compact".equalsIgnoreCase(text)) {
+            input.setText("");
+            compactConversation();
+            return;
+        }
 
         String resolved = text;
         boolean commandUsed = false;
@@ -1935,76 +2287,44 @@ public class MainActivity extends AppCompatActivity
 
         final String agentMode = agentModeName();
         final boolean useAgent = !AgentRunStore.MODE_CHAT.equals(agentMode);
+        final String profileId = AgentRunStore.MODE_AGENT.equals(agentMode)
+                ? agentProfileId() : "";
         final AgentRunStore.Run agentRun = useAgent
-                ? agentRunStore.start(requestSession, promptText, agentMode) : null;
-        if (useAgent) {
-            agentCancelFlag.set(false);
-            renderChat();
-            startLiveBubble();
-            boolean started = AgentRuntime.start(this, provider, messages, requestSession,
-                    prefs.getFloat("temperature", 0.3f), prefs.getInt("maxSteps", 6),
-                    agentRun, agentRunStore, chatStore, this, this, false);
-            if (!started) {
-                clearLiveBubble();
-                busy = false;
-                releaseWakeLock();
-                toast("Агент уже выполняет другую задачу");
-            }
+                ? agentRunStore.start(requestSession, promptText, agentMode, profileId) : null;
+        if (useAgent) agentCancelFlag.set(false);
+        renderChat();
+        startLiveBubble();
+        boolean started = AgentRuntime.start(this, provider, messages, requestSession,
+                prefs.getFloat("temperature", 0.3f), prefs.getInt("maxSteps", 6),
+                agentRun, agentRunStore, chatStore, this, this, false);
+        if (!started) {
+            clearLiveBubble();
+            busy = false;
+            releaseWakeLock();
+            toast("Агент уже выполняет другую задачу");
+        }
+    }
+
+    private void compactConversation() {
+        ChatStore.Session session = currentSession();
+        if (session == null || session.messages.isEmpty()) {
+            toast("В диалоге пока нет сообщений");
             return;
         }
-
-        AgentEngine.Listener agentListener = new AgentEngine.Listener() {
-            @Override
-            public void onStatus(String text) {
-                runOnUiThread(() -> setStatus(text));
-            }
-
-            @Override
-            public void onRunChanged(AgentRunStore.Run run) {
-                runOnUiThread(() -> refreshAgentRunUi(run));
-            }
-
-            @Override
-            public void onToken(String text) {
-                appendLiveToken(text);
-            }
-
-            @Override
-            public void onTokenReset() {
-                resetLiveBubble();
-            }
-        };
-        startLiveBubble();
-
+        final String sessionId = session.id;
+        acquireWakeLock();
+        busy = true;
+        setStatus("Сжимаю контекст...");
         executor.execute(() -> {
-            try {
-                ProviderClient.Result result = AgentEngine.run(this, provider, messages,
-                        requestSession, prefs.getFloat("temperature", 0.3f),
-                        prefs.getInt("maxSteps", 6), agentListener);
-                runOnUiThread(() -> {
-                    appendToolAttachments(requestSession, result);
-                    chatStore.append(requestSession, "assistant", result.text);
-                    SessionSummaryManager.maybeSummarize(this, chatStore, requestSession);
-                    LocalStats.record(this, false, selectedModel, result, 0, true);
-                    busy = false;
-                    if (requestSession.equals(currentSessionId)) renderChat(true);
-                    setStatus("Готов");
-                    if (voiceMode && result.text != null && !result.text.trim().isEmpty()) {
-                        showLastExchangeSubtitles();
-                        speakText(result.text);
-                    }
-                    releaseWakeLock();
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    LocalStats.record(this, false, selectedModel, null, 0, false);
-                    String error = ProviderClient.friendlyError(e, provider.name);
-                    busy = false;
-                    if (requestSession.equals(currentSessionId)) renderChat(true);
-                    setStatus("Ошибка: " + error);
-                    releaseWakeLock();
-                });
-            }
+            String result = SessionSummaryManager.compactNow(
+                    getApplicationContext(), chatStore, sessionId);
+            runOnUiThread(() -> {
+                busy = false;
+                releaseWakeLock();
+                setStatus(result);
+                toast(result);
+                renderChat(true);
+            });
         });
     }
 
@@ -2115,6 +2435,12 @@ public class MainActivity extends AppCompatActivity
                 manualStop = false;
                 orb.postDelayed(this::startListening, 250);
             }
+            return;
+        }
+        if (busy && AgentRuntime.isRunning()) {
+            AgentRuntime.cancel();
+            setStatus("Останавливаю...");
+            setOrb(VoiceOrbView.State.THINKING, "Останавливаю...");
             return;
         }
         if (listening || voiceTurn) {
@@ -2242,7 +2568,7 @@ public class MainActivity extends AppCompatActivity
         });
         if (prefs.getBoolean("continuousVoice", false)) {
             scheduleContinuousTimeout();
-            speechInput.startContinuous(continuousTimeoutMs());
+            speechInput.startContinuous(SpeechInput.pauseMs(this));
         } else {
             cancelContinuousTimeout();
             speechInput.start();
@@ -2271,10 +2597,9 @@ public class MainActivity extends AppCompatActivity
     }
 
     private long continuousTimeoutMs() {
-        // Android SpeechRecognizer caps its own no-speech timeout; this is a
-        // safety fallback and the requested intent hint for engines that
-        // support longer silence windows.
-        return 30_000L;
+        // Safety fallback for continuous mode. The actual silence window is
+        // SpeechInput.pauseMs(), configurable in voice settings.
+        return Math.max(30_000L, SpeechInput.pauseMs(this) + 5_000L);
     }
 
     private void cancelVoiceTurn() {
@@ -2460,7 +2785,7 @@ public class MainActivity extends AppCompatActivity
                 // handled by cancelBargeIn / promote
             }
         });
-        bargeInInput.startForBargeIn(continuousTimeoutMs());
+        bargeInInput.startForBargeIn(SpeechInput.pauseMs(this));
     }
 
     private void promoteBargeIn(int generation) {
@@ -2544,7 +2869,23 @@ public class MainActivity extends AppCompatActivity
             return;
         }
         if (generation != voiceGeneration) return;
+        if (AgentRuntime.isRunning()) {
+            voiceTurn = false;
+            listening = false;
+            busy = false;
+            releaseWakeLock();
+            setOrbIdle();
+            setStatus("Дождитесь завершения текущей задачи");
+            return;
+        }
         ChatStore.Session session = currentSession();
+        if (session == null) {
+            voiceTurn = false;
+            busy = false;
+            releaseWakeLock();
+            setStatus("Не удалось открыть диалог");
+            return;
+        }
         chatStore.append(session.id, "user", text);
         renderChat();
         showSubtitles(text, "");
@@ -2552,8 +2893,8 @@ public class MainActivity extends AppCompatActivity
         voiceTurn = true;
         setStatus("Думаю...");
         setOrb(VoiceOrbView.State.THINKING, "Думаю...");
-        final String requestSession = session.id;
-        final JSONArray messages = buildMessages(requestSession, null);
+        String requestSession = session.id;
+        JSONArray messages = buildMessages(requestSession, null);
         if (messages == null) {
             busy = false;
             voiceTurn = false;
@@ -2562,95 +2903,22 @@ public class MainActivity extends AppCompatActivity
             setStatus("Не удалось собрать историю");
             return;
         }
-        final ProviderStore.Provider provider = activeProvider();
-        final String selectedModel = ProviderClient.displayModel(provider);
-        final String agentMode = agentModeName();
-        final boolean useAgent = !AgentRunStore.MODE_CHAT.equals(agentMode);
-        final AgentRunStore.Run agentRun = useAgent
+        ProviderStore.Provider provider = activeProvider();
+        String agentMode = agentModeName();
+        boolean useAgent = !AgentRunStore.MODE_CHAT.equals(agentMode);
+        AgentRunStore.Run agentRun = useAgent
                 ? agentRunStore.start(requestSession, text, agentMode) : null;
-        if (useAgent) {
-            agentCancelFlag.set(false);
-            if (!voiceMode) renderChat();
+        if (useAgent) agentCancelFlag.set(false);
+        boolean started = AgentRuntime.startVoice(this, provider, messages, requestSession,
+                prefs.getFloat("temperature", 0.3f), prefs.getInt("maxSteps", 6),
+                agentRun, agentRunStore, chatStore, this, this, durationMs);
+        if (!started) {
+            busy = false;
+            voiceTurn = false;
+            releaseWakeLock();
+            setOrb(VoiceOrbView.State.ERROR, "Занято");
+            setStatus("Агент уже выполняет другую задачу");
         }
-        AgentEngine.Listener agentListener = new AgentEngine.Listener() {
-            @Override
-            public void onStatus(String status) {
-                runOnUiThread(() -> {
-                    if (generation == voiceGeneration) setStatus(status);
-                });
-            }
-
-            @Override
-            public void onRunChanged(AgentRunStore.Run run) {
-                runOnUiThread(() -> {
-                    if (!voiceMode) refreshAgentRunUi(run);
-                });
-            }
-        };
-        executor.execute(() -> {
-            try {
-                ProviderClient.Result result = useAgent
-                        ? AgentEngine.runAgent(this, provider, messages, requestSession,
-                        prefs.getFloat("temperature", 0.3f), prefs.getInt("maxSteps", 6),
-                        agentRun, agentRunStore, this, agentListener, agentCancelFlag)
-                        : AgentEngine.run(this, provider, messages, requestSession,
-                        prefs.getFloat("temperature", 0.3f), prefs.getInt("maxSteps", 6),
-                        agentListener);
-                if (result.cancelled || (useAgent && agentCancelFlag.get())) {
-                    runOnUiThread(() -> {
-                        if (generation != voiceGeneration) return;
-                        if (useAgent && agentRun != null) {
-                            chatStore.append(requestSession, "assistant",
-                                    "Задача остановлена.", agentRun.id);
-                        }
-                        busy = false;
-                        voiceTurn = false;
-                        listening = false;
-                        renderChat();
-                        setOrbIdle();
-                        setStatus("Задача остановлена");
-                        releaseWakeLock();
-                    });
-                    return;
-                }
-                runOnUiThread(() -> {
-                    if (generation != voiceGeneration) return;
-                    appendToolAttachments(requestSession, result);
-                    chatStore.append(requestSession, "assistant", result.text,
-                            agentRun != null ? agentRun.id : "");
-                    LocalStats.record(this, true, selectedModel, result, durationMs, true);
-                    busy = false;
-                    voiceTurn = false;
-                    renderChat();
-                    showSubtitles(text, result.text);
-                    setStatus("Готов");
-                    if (voiceMode) {
-                        setOrb(VoiceOrbView.State.SPEAKING, "Отвечаю...");
-                        speakText(result.text);
-                    } else {
-                        setOrbIdle();
-                        releaseWakeLock();
-                    }
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (generation != voiceGeneration) return;
-                    LocalStats.record(this, true, selectedModel, null, durationMs, false);
-                    String error = ProviderClient.friendlyError(e, provider.name);
-                    if (useAgent && agentRun != null) {
-                        chatStore.append(requestSession, "assistant",
-                                "Не удалось выполнить задачу: " + error, agentRun.id);
-                    }
-                    busy = false;
-                    voiceTurn = false;
-                    renderChat();
-                    releaseWakeLock();
-                    setOrb(VoiceOrbView.State.ERROR, "Не получилось");
-                    setStatus("Ошибка: " + error);
-                    updateAudioRoute();
-                });
-            }
-        });
     }
 
     private JSONArray buildMessages(String sessionId, Object lastUserContent) {
@@ -2726,6 +2994,11 @@ public class MainActivity extends AppCompatActivity
             setStatus("Отвечаю...");
             scheduleBargeIn();
         } else {
+            if (!approvalVoiceRequestId.isEmpty() && !approvalListening) {
+                cancelBargeIn();
+                startApprovalListening();
+                return;
+            }
             // On a headset the barge-in recognizer is already listening. Keep
             // that session instead of stopping and starting a new one, so the
             // dialog has no extra start/stop sound between the answer and the
@@ -3070,6 +3343,7 @@ public class MainActivity extends AppCompatActivity
         }
         executor.shutdownNow();
         releaseWakeLock();
+        cancelApprovalVoice();
         if (tts != null) {
             tts.shutdown();
             tts = null;

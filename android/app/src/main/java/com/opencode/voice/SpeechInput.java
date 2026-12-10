@@ -8,6 +8,16 @@ import android.content.Context;
  * implementing the same callbacks is returned instead.
  */
 public interface SpeechInput {
+    String PREF_PAUSE_MS = "voicePauseMs";
+    long DEFAULT_PAUSE_MS = 8_000L;
+
+    static long pauseMs(android.content.Context context) {
+        android.content.SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences("opencode_voice", android.content.Context.MODE_PRIVATE);
+        long value = prefs.getLong(PREF_PAUSE_MS, DEFAULT_PAUSE_MS);
+        return Math.max(1_000L, Math.min(30_000L, value));
+    }
+
     interface Listener {
         void onReady();
 

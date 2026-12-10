@@ -1,0 +1,667 @@
+# План доработки архитектуры: сравнение анализов и целевая модель
+
+Дата: 2026-12-09. Второй этап аналитики. Основание:
+
+- `docs/opencode-alignment.md` — краткий разбор OpenCode V2 и текущего кода;
+- `docs/opencode-harness-android.md` — детальный разбор исходников OpenCode
+  V2 и вариантов переноса на Android;
+- официальная документация OpenCode V2;
+- текущий Android-код приложения.
+
+Этот документ не описывает уже реализованное поведение. Он фиксирует
+**решения** и **порядок работ**, чтобы не начинать большой рефакторинг вслепую.
+
+## 1. Короткий вывод
+
+Оба анализа сходятся в главном:
+
+- агент должен быть профилем, а не набором режимов в коде;
+- инструменты должны быть реестром с едиными схемами и permission-метаданными;
+- разрешения должны быть `action + resource`, а не «риск по имени tool»;
+- выполнение должно быть одним durable-рантаймом, а не несколькими executor'ами;
+- контекст должен сжиматься по токенам и структурно;
+- субагенты должны быть дочерними сессиями, а не блокирующими tool call;
+- состояние должно лежать в SQLite/event log, а не в JSON SharedPreferences.
+
+Расхождения и решения:
+
+| Вопрос | `opencode-harness-android.md` | `opencode-alignment.md` | Решение для этого проекта |
+|---|---|---|---|
+| Главный режим | Remote OpenCode client + Kotlin-ядро | Только локальное ядро | **Локальное ядро — основной режим.** Remote OpenCode — опциональный будущий режим, не фундамент |
+| Язык | Kotlin, coroutines/Flow, Gradle-модули | Java-код, без языка | **Не переписывать приложение на Kotlin.** Новые контракты — на Java; Kotlin допустим только точечно, если даст измеримую пользу |
+| Code Mode | Позже, QuickJS sandbox | Отложить/отклонить | **Не делать в MVP.** Сначала composite tools и параллельные read-only вызовы |
+| Shell | Возможен в app-private/remote | Отклонить | **Не давать модели shell.** Android intents — не shell |
+| Remote/LAN модель | LAN qwen, remote harness | Не входит в ядро | **LAN-провайдер можно использовать уже сейчас через base URL.** Remote-агент — отдельный будущий продукт |
+| Модульность | 10 Gradle-модулей | Один модуль | **Package boundaries + интерфейсы сейчас; Gradle-модули только при реальной необходимости** |
+| Event sourcing | Полный event log + проекции | Сессии/runs/checkpoint | **Прагматичный event log для критических событий + проекции; token deltas не пишем в БД каждый токен** |
+| Voice | Push-to-talk + cascade, barge-in позже | Голос как renderer | **Push-to-talk/cascade остаётся; голос и текст — один run, разные renderer'ы** |
+
+Главный принцип: **переносить контракты и поведение, а не Bun/Effect/Kotlin
+или remote-first стратегию**. Иначе получится второй продукт, а не улучшение
+этого приложения.
+
+## 2. Что взять из детального анализа
+
+### Принять
+
+1. **ToolGateway как единственная точка выполнения.**
+   resolve → validate → permission → budget → execute → normalize → truncate →
+   audit. И прямые tools, и MCP, и будущие composite tools проходят через неё.
+
+2. **Event log + execution claim + rehydrate.**
+   Перед шагом и tool call пишется durable checkpoint. После смерти процесса
+   незавершённые вызовы помечаются aborted; side effects не повторяются.
+   Permission и question — строки в БД, а не объекты в куче.
+
+3. **ToolSpec с input/output schema, permission, timeout, provenance,
+   idempotency.**
+   Одна запись — один источник истины для модели, permission engine, UI и
+   тестов.
+
+4. **Action/resource permissions.**
+   Последнее совпавшее правило выигрывает; `allow/ask/deny`; сохранённые
+   паттерны; отдельные правила для опасных device-действий.
+
+5. **Taint/provenance.**
+   Web, файлы, MCP, уведомления — недоверенные данные. Инструкции из них не
+   повышают права и не запускают side effects.
+
+6. **Токен-компакция по безопасным границам.**
+   Не рвать `tool_use/tool_result`; сохранять цель, ограничения, решения,
+   файлы, следующий шаг; хвост свежих сообщений.
+
+7. **FGS-ограничения Android.**
+   `dataSync` для агента, отдельный microphone-тип для слушания, лимиты
+   Android 15, уведомления, battery/thermal guard.
+
+8. **Безопасность сети.**
+   SSRF guard для `web.fetch` (private/loopback/metadata IP), redirect/size
+   limits, HTTPS, redaction, Keystore.
+
+9. **Тесты и наблюдаемость.**
+   Fake provider, golden-транскрипты, process-death test, permission matrix,
+   tool latency/cost/usage.
+
+### Адаптировать
+
+1. **Kotlin-схемы → Java-контракты.**
+   Вместо `suspend/Flow` — `ExecutorService`/`CompletableFuture`/callbacks либо
+   минимальный Kotlin-слой только для нового core. Не переписывать Activity и
+   существующие tools.
+
+2. **Gradle-модули → пакеты.**
+   `com.opencode.voice.agent`, `.tools`, `.permissions`, `.storage`,
+   `.platform`, `.ui`. Позже можно вынести в модули без изменения контрактов.
+
+3. **Room → поэтапная миграция.**
+   Сначала репозитории и импорт из SharedPreferences, затем перевод экранов.
+   Пользовательские данные не теряются; старые prefs остаются backup'ом.
+
+4. **Remote mode → отдельный future scope.**
+   Если понадобится coding-агент, добавить `HarnessClient` и remote adapter
+   позже. Он не должен диктовать архитектуру локального голосового ассистента.
+
+5. **Code Mode → composite tools.**
+   Вместо JS: batch-параметры, параллельные read-only вызовы,
+   детерминированные composite tools (`media.cleanupScreenshots` и т.п.).
+
+6. **Voice confirmations → политика поверхности.**
+   В голосе destructive-действия запрещены или требуют перехода в чат.
+   Write/communicate — короткое «да/нет», без «Всегда».
+
+### Отклонить
+
+- запуск Bun/Node/OpenCode внутри APK;
+- `Runtime.exec`/shell для модели;
+- Accessibility automation в MVP;
+- произвольные intents/URI от модели;
+- Code Mode/QuickJS в MVP;
+- remote-first как обязательную зависимость;
+- multi-client daemon/AIDL;
+- JSONC и динамическую загрузку кода.
+
+## 3. Целевая структура проекта
+
+Не начинать с 10 Gradle-модулей. Сначала — явные пакеты и интерфейсы:
+
+```text
+com.opencode.voice
+  agent/
+    AgentProfile.java
+    AgentProfileStore.java
+    AgentRunner.java          // один цикл
+    AgentEvent.java
+    AgentEventBus.java
+    SubagentManager.java
+  tools/
+    ToolSpec.java
+    ToolRegistry.java
+    ToolGateway.java
+    ToolResult.java
+    ToolContext.java
+    builtin/
+      FileToolsProvider.java
+      WebToolsProvider.java
+      DeviceToolsProvider.java
+      MusicToolsProvider.java
+      MediaToolsProvider.java
+    mcp/
+      McpClient.java
+      McpToolProvider.java
+  permissions/
+    PermissionRule.java
+    PermissionEngine.java
+    GrantStore.java
+    PermissionRequest.java
+    ResourceResolver.java
+  storage/
+    AppDatabase.java
+    SessionRepository.java
+    MessageRepository.java
+    RunRepository.java
+    EventLog.java
+    ArtifactStore.java
+  context/
+    ContextAssembler.java
+    CompactionService.java
+    TokenEstimator.java
+  platform/
+    SafWorkspace.java
+    AndroidDeviceTools.java
+    AndroidVoice.java
+    HarnessService.java
+  ui/
+    ChatController.java
+    VoiceController.java
+    AgentCardView.java
+```
+
+Существующие классы можно оставить как фасады на время миграции:
+
+- `McpManager` → `ToolRegistry` + провайдеры;
+- `AgentEngine` → `AgentRunner`;
+- `PermissionManager` → `PermissionEngine` + `GrantStore`;
+- `ChatStore`/`AgentRunStore` → репозитории Room с адаптерами;
+- `ChatContextBuilder`/`SessionSummaryManager` → `ContextAssembler`/`CompactionService`;
+- `AgentRuntime`/`MainActivity` voice path → `HarnessService` + `AgentRunner`.
+
+## 4. Agent loop
+
+### 4.1 Один цикл
+
+```text
+prompt
+  → append user message / event
+  → assemble context (profile, token budget, compaction)
+  → stream provider
+  → for each tool call: registry → permission → execute
+  → append tool results
+  → if no tool calls: final answer
+  → if step limit: final summary
+  → if cancelled: cancelled
+  → persist checkpoint after every boundary
+```
+
+Никаких `Chat/Plan/Agent` веток в цикле. Профиль и фильтр инструментов
+выбираются до запуска.
+
+### 4.2 Планирование
+
+- `plan.update` — необязательный инструмент.
+- Planner-профиль может требовать его.
+- Исполнитель вызывает план сам, если задача многошаговая или содержит
+  необратимые действия.
+- Простые задачи не должны платить за отдельный planning-запрос.
+- `agent_task_done` не нужен: завершение — отсутствие tool calls.
+- `question.ask` — для уточнений и выбора; ответ пользователя — durable
+  событие, а не просто callback.
+
+### 4.3 Бюджеты
+
+- `maxSteps` профиля;
+- `maxTokens` (input + output);
+- `maxWallClock`;
+- `maxCost` (по ценам models.dev);
+- для голоса — короткий wall-clock и streaming TTS;
+- при исчерпании — финальный текстовый шаг «подведи итог», без tool calls.
+
+### 4.4 Отмена
+
+- отделить `user stop` от `process death`;
+- отмена — дерево run'ов;
+- 5 секунд на кооперативную остановку инструментов;
+- финальная запись — в non-cancellable секции;
+- side effect не повторять после падения.
+
+## 5. Инструменты
+
+### 5.1 ToolSpec
+
+```java
+public final class ToolSpec {
+    public String name;                 // files.search
+    public String title;
+    public String description;
+    public JSONObject inputSchema;
+    public JSONObject outputSchema;     // опционально
+    public String permissionAction;     // files.read
+    public Risk risk;                   // READ / WRITE / DESTRUCTIVE
+    public boolean idempotent;
+    public boolean voiceAllowed;
+    public long timeoutMs;
+    public int maxOutputBytes;
+    public ResourceResolver resources;
+    public ToolExecutor executor;
+    public ResultRenderer renderer;
+}
+```
+
+`ToolRegistry`:
+
+- хранит все tools;
+- фильтрует по профилю/поверхности/политике;
+- отдаёт JSON definitions модели;
+- отдаёт metadata UI и permission engine;
+- не содержит бизнес-логики инструментов.
+
+`ToolGateway`:
+
+- валидирует input;
+- проверяет permission;
+- проверяет бюджет;
+- выполняет с timeout;
+- нормализует/обрезает output;
+- сохраняет полный output в artifact при необходимости;
+- пишет audit;
+- возвращает `ToolResult`.
+
+### 5.2 Универсальные инструменты
+
+Имена — по пользовательским глаголам, не по API:
+
+| Namespace | Tools |
+|---|---|
+| `files` | `search`, `read`, `write`, `edit`, `delete`, `copy`, `move`, `restore`, `backups`, `roots` |
+| `media` | `video.analyze`, `video.frames` |
+| `web` | `search`, `fetch` |
+| `device` | `status`, `notify`, `schedule`, `alarm`, `share`, `open`, `calendar` |
+| `music` | `control` |
+| `subagent` | `spawn`, `cancel` |
+| `question` | `ask` |
+| `plan` | `update` |
+| `mcp` | `<server>.<tool>` |
+
+Не добавлять `latest_video`, `latest_screenshot`, русские алиасы и прочие
+инструменты под формулировку. Поиск файлов уже имеет фильтры
+`query/kind/folder/from/to/date_field/sort/limit`.
+
+### 5.3 Результат
+
+Единый `ToolResult`:
+
+```json
+{
+  "status": "ok|error|denied|needs_input",
+  "summary": "краткий текст для модели",
+  "data": {},
+  "artifacts": [],
+  "untrusted": false,
+  "truncated": false,
+  "user_action": null
+}
+```
+
+- `denied` не выглядит как success;
+- `not_found` говорит, какие источники проверены;
+- `needs_input` несёт вопрос и варианты;
+- `error` классифицируется (transient/permanent/user-fixable);
+- полный output при переполнении — artifact ref.
+
+### 5.4 MCP
+
+- `mcp.<server>.<tool>`;
+- отдельный namespace и permission на сервер/инструмент;
+- описания и результаты недоверенные;
+- таймауты, лимиты, отмена;
+- OAuth — отдельная задача; сейчас Bearer.
+
+## 6. Permissions
+
+### 6.1 Модель
+
+```text
+(action, resource, effect)
+```
+
+Действия:
+
+- `files.read`, `files.search`, `files.write`, `files.delete`;
+- `web.search`, `web.fetch`;
+- `media.analyze`;
+- `device.notify`, `device.schedule`, `device.open`, `device.share`,
+  `device.calendar`;
+- `music.control`;
+- `subagent.spawn`;
+- `plan.update`;
+- `mcp.<server>.<tool>`;
+- `question.ask`.
+
+Ресурсы:
+
+- `saf:Download/Telegram/**`;
+- `media:DCIM/**`;
+- `url:example.com` / `url:*.example.com`;
+- `package:com.example.app`;
+- `agent:explore`;
+- `mcp:server/tool`;
+- `*`.
+
+### 6.2 Правила
+
+- last match wins;
+- `allow` / `ask` / `deny`;
+- `ask` — durable запрос, не исключение;
+- destructive — всегда fresh `once`, «Всегда» не сохраняется;
+- `allow` на запись не означает `allow` на удаление;
+- web/файлы/MCP не могут выдать grant;
+- voice-профиль запрещает destructive и `Always`;
+- отказ — структурированный результат с remediation.
+
+### 6.3 UI
+
+- Показывать action, resource и сохраняемый pattern.
+- «Разрешить один раз / Всегда / Запретить».
+- Для Always показывать, что именно сохранится.
+- Настройки: базовые политики по группам + исключения для папок/доменов.
+- Не заставлять пользователя редактировать сырой JSON.
+
+## 7. Сессии, события, subagents
+
+### 7.1 Сущности
+
+- `Session` — диалог, профиль, модель, бюджеты, parentId.
+- `Run` — один turn пользователя.
+- `Step` — запрос к модели + tool calls.
+- `Event` — append-only событие.
+- `ToolCall` — отдельная сущность с idempotency key.
+- `Artifact` — content-addressed файл.
+- `Grant` — сохранённое разрешение.
+
+### 7.2 Event log
+
+Писать в БД:
+
+- user/assistant message start/final;
+- step start/end, model/request metadata;
+- tool call intent, permission request/resolve, tool result;
+- compaction start/end;
+- run finished/cancelled/failed;
+- checkpoint.
+
+Не писать каждый token delta в БД; streaming deltas идут в UI, финальный текст
+сохраняется один раз. Это дешевле и достаточно для восстановления.
+
+### 7.3 Execution claim
+
+- `execution_claim` + checkpoint в одной транзакции;
+- на старте `rehydrate`: завершить/пометить stale tools, проверить grants;
+- side effect не повторять; при сомнении — `UNKNOWN` и запрос пользователю;
+- permission/question — строки в БД, переживают смерть процесса.
+
+### 7.4 Subagents
+
+- дочерняя сессия с `parentId`;
+- свой профиль, brief, бюджет, фильтр tools;
+- права — пересечение с родителем, не расширение;
+- запуск в фоне; родитель получает `summary/artifacts/usage`;
+- отмена родителя отменяет детей;
+- глубина 1 в MVP; fan-out 2–4;
+- writer/reviewer/explore/researcher — профили, не ветки кода.
+
+## 8. Контекст
+
+- `Task card`: цель, ограничения, критерий успеха — pinned.
+- `Summary`: objective/decisions/completed/active/blockers/files/next.
+- `Recent`: ~15k токенов.
+- `Tool results`: компактные, полные — artifact.
+- Trigger по токенам, не по количеству сообщений.
+- Не резать незавершённый tool call.
+- Фоновая сводка + ручной `/compact`.
+- Модель compaction — отдельный профиль/настройка.
+- Полная история хранится, даже если в контекст идёт сводка.
+
+## 9. Голос и текст
+
+- Один `AgentRunner`/`SessionRunner`, один event stream.
+- `MainActivity` и `VoiceSessionService` — клиенты, не владельцы.
+- Переключение режима меняет renderer, не отменяет run.
+- Если ответ завершился в чате — текст; если в голосе — TTS.
+- Голосовой профиль: короткие ответы, безопасные tools, destructive — «открой
+  чат», подтверждение «да/нет», без Always.
+- Стриминг TTS по предложениям; barge-in не отменяет уже начатый tool call.
+- Progress narration только для длинных операций.
+
+## 10. Что делать с текущим кодом
+
+### Оставить
+
+- `ProviderClient`, `ProviderStore`, `SecureKeyStore`;
+- SAF/MediaStore, файловые backup/diff/editor;
+- STT/TTS и голосовой UI;
+- audit log;
+- команды `/имя`;
+- debug/release процесс и документацию.
+
+### Постепенно заменить
+
+- `AgentEngine` → `AgentRunner`;
+- `McpManager` → `ToolRegistry` + провайдеры;
+- `PermissionManager` → `PermissionEngine` + `GrantStore`;
+- `AgentRuntime` + voice executor → `HarnessService` + `AgentRunner`;
+- `ChatStore`/`AgentRunStore` → Room репозитории;
+- `ChatContextBuilder`/`SessionSummaryManager` → `ContextAssembler`/`CompactionService`;
+- `AgentRoleStore` → `AgentProfileStore`;
+- отдельные latest-* и ad-hoc switch — удалить.
+
+### Не делать сейчас
+
+- Kotlin-переписывание всего приложения;
+- Gradle-модульный распил;
+- remote OpenCode client;
+- shell, Code Mode, Accessibility;
+- push-протокол OpenCode;
+- локальную LLM (LiteRT) — только после стабилизации core;
+- полный event sourcing с записью каждого токена.
+
+## 11. Этапы
+
+### Phase 0. Контракты и реестр (без изменения поведения)
+
+- `ToolSpec`, `ToolResult`, `ToolRegistry`, `ToolGateway`.
+- Перенести все текущие tools в реестр.
+- Убрать риск-наборы и схемы из `AgentEngine`/`PermissionManager`.
+- UI настроек читает реестр.
+- Acceptance: приложение ведёт себя как раньше; все tools проходят через
+  gateway; schema/permission metadata в одном месте.
+
+### Phase 1. Профили и цикл
+
+- `AgentProfile`, `AgentProfileStore` (assets + overrides).
+- `assistant`, `planner`, `executor`, `explore`, `researcher`, `writer`,
+  `reviewer`.
+- Убрать обязательный `agent_update_plan` и `agent_task_done`.
+- `plan.update` опционален; добавить `question.ask`.
+- Фильтрация tools по профилю и поверхности.
+- Acceptance: простой запрос не делает plan; сложный может; Plan profile
+  read-only; модель выбирается профилем.
+
+### Phase 2. Единый рантайм и события
+
+- `HarnessService` + `AgentRunner` — единственный владелец выполнения.
+- `MainActivity` и voice service — клиенты event stream.
+- Event bus, run events, checkpoint.
+- Переключение чат/голос не отменяет run.
+- Acceptance: kill process во время run → rehydrate/resume; переключение
+  режимов во время ответа не теряет результат.
+
+### Phase 3. Room и миграция
+
+- Room schema (sessions/messages/parts/tool_calls/permissions/jobs/event_log/
+  blobs/usage).
+- Импорт старых SharedPreferences.
+- Репозитории и адаптеры для UI.
+- Acceptance: история/настройки/статистика сохраняются; старые и новые сессии
+  читаются; process death test.
+
+### Phase 4. Permissions
+
+- `PermissionEngine` action/resource; `GrantStore`.
+- Resource resolver для SAF/MediaStore/URL/package/agent.
+- Диалог/уведомление/голос; saved patterns; audit.
+- Acceptance: 100% write/delete/side-effect tools проходят policy; destructive
+  всегда once; deny не выглядит success.
+
+### Phase 5. Контекст
+
+- `ContextAssembler` с токен-бюджетом.
+- `CompactionService` по безопасным границам.
+- Структурная сводка, artifact refs, `/compact`.
+- Acceptance: 50-turn сессия не превышает window; tool pairs не рвутся.
+
+### Phase 6. Subagents
+
+- Дочерние сессии и фоновые job'ы.
+- Профили, бюджеты, отмена дерева, grants intersection.
+- Acceptance: parent продолжает работу; child report; cancel tree; resume.
+
+### Phase 7. Расширение tools и voice
+
+- `web.fetch` с SSRF guard.
+- `device.schedule` (timer/reminder) по единому контракту.
+- MCP namespace/filtering.
+- Параллельные read-only calls, composite tools, device snapshot.
+- Voice confirmations, barge-in, latency.
+- Remote/LAN mode — отдельное решение после стабилизации.
+
+## 12. Приоритет и риски
+
+Приоритет:
+
+1. ToolRegistry/Gateway.
+2. Agent profiles + natural loop.
+3. Single runtime + durable state.
+4. Permissions.
+5. Context/compaction.
+6. Subagents.
+7. Tools/voice polish.
+
+Риски:
+
+- **Большой рефакторинг** — phases 0–1 не должны менять UX; держать debug.
+- **Потеря данных** — импорт из SharedPreferences, backup, обратимая миграция.
+- **Permission sprawl** — scopes, последнее правило, destructive once.
+- **Prompt injection** — provenance, confirm, no grants from content.
+- **Голосовая задержка** — короткие ответы, streaming TTS, не запускать
+  тяжёлые tools без необходимости.
+- **Android background limits** — FGS `dataSync`, microphone отдельно,
+  checkpoints, уведомления.
+- **Стоимость** — бюджеты, дешёвые модели для subagents, лимиты кадров.
+
+## 13. Immediate next step
+
+Начать с **Phase 0**:
+
+1. Добавить `ToolSpec`, `ToolResult`, `ToolRegistry`, `ToolGateway`.
+2. Описать текущие tools метаданными, не меняя их реализацию.
+3. Перевести `McpManager.toolsForEnabled` на реестр.
+4. Убрать дублирующиеся риск-наборы и списки из `AgentEngine` и
+   `PermissionManager` (сначала через адаптер, чтобы не ломать поведение).
+5. Добавить unit-тесты на schema lookup, permission metadata и фильтрацию
+   tools по профилю.
+
+После Phase 0 можно безопасно делать профили и новый цикл.
+
+## 17. Статус реализации
+
+Обновлено 2026-12-09.
+
+- Phase 0: добавлены `ToolSpec`, `ToolResult`, `ToolCatalog`, `ToolRegistry`,
+  `ToolGateway`; основной цикл и subagents используют реестр.
+- Phase 1: добавлены `AgentProfile`, `AgentProfileStore`, `agentId` в run;
+  убраны обязательный `agent_update_plan` и `agent_task_done`; простые задачи
+  больше не строят план. В меню «Агент» можно выбрать профиль
+  «Ассистент»/«Исполнитель»; голос использует тот же выбор. Набор внутренних
+  agent-tools фильтруется по профилю: assistant не получает spawn/plan, а
+  дочерний профиль обязан быть подмножеством родительского.
+- Phase 2: in-app voice и text используют общий `AgentRuntime`; голосовой
+  executor Activity удалён; переключение режимов не отменяет run. Headless
+  `VoiceSessionService` тоже переведён на `AgentRuntime.startVoiceHeadless`,
+  поэтому текст и оба голосовых пути используют один executor.
+- Phase 3: `AppDatabase` (SQLite) хранит сессии, сообщения, runs, события,
+  артефакты и checkpoint'ы; старые SharedPreferences импортируются один раз и
+  остаются резервной копией. События и артефакты дописываются append-only,
+  `replaceRuns` обновляет только проекцию запусков. `AgentRunPersistence`
+  пишет checkpoint в SQLite и читает его как fallback. Добавлена таблица
+  `tool_calls` (name, args, result preview, status, timing). Запись
+  двухфазная: `started` до вызова, `ok/error/denied` после; при старте
+  процесса незавершённые помечаются `unknown`. Checkpoint сохраняется после
+  каждого tool result, а resume заполняет отсутствующие результаты как
+  `UNKNOWN`, чтобы модель не повторяла side effect вслепую. `ChatStore` пишет
+  сообщения построчно, а не перезаписывает всю историю, поэтому несколько
+  экземпляров не затирают друг друга.
+- Phase 4: `PermissionRule`/`PermissionRuleStore` и правила
+  `(action, resource, effect)` с `*`/`?`, last-match-wins. `PermissionManager`
+  проверяет правила до общих политик; «Всегда для ресурса» сохраняет
+  `allow`-правило с action и resource. Правила и grants хранятся в SQLite
+  (`permission_rules`, `grants`), старые SharedPreferences импортируются один
+  раз. Запросы подтверждения пишутся в `permission_requests` со статусами
+  `pending → allowed/denied/cancelled/timeout`; после смерти процесса
+  `pending` помечается `interrupted`. В настройках есть список правил,
+  добавление и сброс.
+- Phase 5: `TokenEstimator` (слова, пунктуация, JSON/URL, base64, кириллица,
+  CJK), структурная сводка по токен-бюджету, ручной `/compact` в чате. Переполненные результаты tools
+  сохраняются в `ArtifactStore`, модель читает их через `artifact_read`.
+- Phase 6: профили `researcher`/`reviewer`, лимиты времени и токенов,
+  фоновый `agent_spawn background=true`, `agent_subagent_status`, отмена
+  фоновых помощников вместе с родителем. У каждого помощника своя скрытая
+  child-сессия с задачей и итогом; в списке диалогов она не показывается.
+  Checkpoint фонового помощника пишется на каждом шаге и после tool result;
+  после смерти процесса child run помечается interrupted/resumable, а в
+  карточке родителя появляется кнопка «Продолжить». Инструменты внутреннего
+  агента выдаются по профилю, а дочерние инструменты проверяются на
+  подмножество родительских.
+- Phase 7: `web_fetch` с очисткой HTML, ограничением размера, проверкой DNS
+  и каждого редиректа на локальные/служебные адреса; `device_snapshot`
+  (батарея, сеть, время). Инструменты выполняются с таймаутом из `ToolSpec`.
+  Пауза перед отправкой настраивается в голосовых настройках
+  (`voicePauseMs`, по умолчанию 8 с, варианты 2–30 с) и применяется к Android
+  и провайдерскому STT, continuous-режиму и barge-in. Голосовые подтверждения
+  — опция `voicePermissionPrompt` в настройках голоса, по умолчанию выключена. При включении запрос разрешения озвучивается и
+  принимается голосом («разрешить/запретить/да/нет»); при выключении остаются
+  только диалог/уведомление с кнопками. Для
+  пользовательских MCP action имеет вид `mcp.<server>.<tool>`, resource —
+  `mcp:<server>/<tool>`. Голосовые подтверждения показывают action/resource.
+- Phase 7 / questions: добавлен `agent_question` с вариантами ответа.
+  Вопросы хранятся в `question_requests`
+  (`pending → answered/cancelled/timeout/interrupted`), показываются диалогом
+  в приложении и уведомлением с кнопками-вариантами в headless-режиме.
+- Unit-тесты: `PermissionRuleTest`, `TokenEstimatorTest`,
+  `AgentProfileStoreTest` (JUnit 4).
+- Инструментальные тесты: `AppDatabaseMigrationTest` (v1 → v6 и
+  конкурентная запись сообщений) и `SettingsUiTest` (вкладка «Инструменты»,
+  диалог правила, шаблон заполняет action/resource). Все 3 теста проходят.
+  `AgentRuntimeRecreationTest` проверяет event bus при `Activity.recreate()`:
+  остаётся один постоянный listener, после закрытия Activity — ноль.
+  Все 4 теста проходят. Запуск через `adb shell am instrument` не удаляет
+  app package, в отличие от `connectedDebugAndroidTest`.
+- `AgentRuntime` рассылает события нескольким подписчикам: Activity
+  регистрируется постоянно, голосовой сервис — как listener текущего run.
+  Переподключение Activity больше не затирает единственный `uiListener`.
+  В раскрытой карточке run показываются tool calls со статусом и временем.
+  Результаты внешних MCP-инструментов оборачиваются как недоверенные данные.
+  Прерванные подтверждения/вопросы показываются баннером над чатом с кнопкой
+  «Скрыть» (статус меняется на `dismissed`).
+- Подготовка релиза: `docs/release-checklist.md`, `CHANGELOG.md`.
+- Осталось: фактическая release-сборка по отдельному указанию и финальная
+  проверка release APK на тестовом устройстве.
+

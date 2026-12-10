@@ -11,6 +11,19 @@ public class PermissionApprovalReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
         String action = intent.getAction();
+        if (QuestionManager.ACTION_ANSWER.equals(action)) {
+            String questionId = intent.getStringExtra(QuestionManager.EXTRA_REQUEST_ID);
+            String answer = intent.getStringExtra(QuestionManager.EXTRA_ANSWER);
+            QuestionManager.resolve(questionId, answer);
+            int questionNotification = intent.getIntExtra(
+                    QuestionManager.EXTRA_NOTIFICATION_ID, 0);
+            if (questionNotification != 0) {
+                NotificationManager manager = (NotificationManager)
+                        context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) manager.cancel(questionNotification);
+            }
+            return;
+        }
         String requestId = intent.getStringExtra(PermissionManager.EXTRA_REQUEST_ID);
         if (requestId == null || requestId.isEmpty()) return;
 

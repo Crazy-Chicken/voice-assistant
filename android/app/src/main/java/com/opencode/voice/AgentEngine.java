@@ -32,7 +32,42 @@ public final class AgentEngine {
         }
     }
 
+    private static final ExecutorService BACKGROUND_EXECUTOR =
+            Executors.newFixedThreadPool(2);
+    private static final List<AtomicBoolean> BACKGROUND_CANCELS =
+            java.util.Collections.synchronizedList(new ArrayList<>());
+    private static final java.util.concurrent.atomic.AtomicInteger BACKGROUND_COUNT =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     private AgentEngine() {
+    }
+
+    public static boolean hasBackgroundWork() {
+        return BACKGROUND_COUNT.get() > 0;
+    }
+
+    public static void cancelBackground() {
+        synchronized (BACKGROUND_CANCELS) {
+            for (AtomicBoolean flag : BACKGROUND_CANCELS) flag.set(true);
+        }
+    }
+
+    private static void backgroundStarted(AtomicBoolean cancel) {
+        BACKGROUND_CANCELS.add(cancel);
+        BACKGROUND_COUNT.incrementAndGet();
+        AgentService.update("Фоновые помощники: " + BACKGROUND_COUNT.get());
+    }
+
+    private static void backgroundFinished(AtomicBoolean cancel) {
+        BACKGROUND_CANCELS.remove(cancel);
+        int left = BACKGROUND_COUNT.decrementAndGet();
+        if (left > 0) {
+            AgentService.update("Фоновые помощники: " + left);
+        } else if (!AgentRuntime.isRunning()) {
+            AgentService.finish("Фоновые задачи завершены");
+        } else {
+            AgentService.update("Агент работает...");
+        }
     }
 
     public static ProviderClient.Result run(Context context,
@@ -95,17 +130,18 @@ public final class AgentEngine {
                                                      boolean resume) throws Exception {
         McpManager mcp = new McpManager(context);
         if (listener != null) listener.onStatus("Готовлю инструменты...");
-        JSONArray tools = mcp.toolsForEnabled();
+        ToolRegistry registry = ToolRegistry.from(mcp);
         boolean agent = agentRun != null && store != null;
+        AgentProfile profile = AgentProfileStore.get(context,
+                agent ? agentRun.agentId : AgentProfileStore.ASSISTANT);
+        JSONArray tools = profile.allowedTools == null
+                ? registry.jsonTools() : registry.jsonTools(profile.allowedTools);
         if (agent) {
             if (cancelled == null) cancelled = new AtomicBoolean(false);
-            addAgentTools(tools);
-            if ("plan".equals(agentRun.mode)) {
-                tools = filterPlanTools(tools);
-            }
+            addAgentTools(tools, profile);
             if (!resume) {
                 appendAgentInstructions(messages, "plan".equals(agentRun.mode),
-                        agentRun.goal);
+                        agentRun.goal, profile == null ? "" : profile.systemPrompt);
             }
             agentRun.status = resume ? AgentRunStore.STATUS_RUNNING
                     : AgentRunStore.STATUS_PLANNING;
@@ -118,69 +154,23 @@ public final class AgentEngine {
         int completionTokens = 0;
         int totalTokens = 0;
         int toolCalls = 0;
+        int profileSteps = profile != null && profile.steps > 0
+                ? profile.steps : maxSteps;
         int steps = agent
-                ? Math.max(12, Math.min(20, maxSteps))
+                ? Math.max(1, Math.min(24, profileSteps))
                 : Math.max(1, Math.min(10, maxSteps));
         PermissionManager permissions = agent
                 ? new PermissionManager(context, permissionPrompt,
                 agentRun, store, cancelled)
-                : null;
+                : new PermissionManager(context, null, null, null, cancelled);
+        ToolGateway gateway = new ToolGateway(context, mcp, permissions);
         String lastText = "";
 
-        if (agent && !resume) {
-            try {
-                JSONArray planTools = new JSONArray();
-                planTools.put(agentPlanTool());
-                JSONObject forced = new JSONObject();
-                forced.put("type", "function");
-                JSONObject function = new JSONObject();
-                function.put("name", "agent_update_plan");
-                forced.put("function", function);
-                ProviderClient.Result planning = ProviderClient.chat(
-                        provider, messages, sessionId, temperature, planTools, null, forced);
-                promptTokens += planning.promptTokens;
-                completionTokens += planning.completionTokens;
-                totalTokens += planning.totalTokens;
-                if (planning.toolCalls != null && planning.toolCalls.length() > 0) {
-                    JSONObject call = planning.toolCalls.optJSONObject(0);
-                    JSONObject planFunction = call == null ? null : call.optJSONObject("function");
-                    if (planFunction != null) {
-                        JSONObject args = new JSONObject();
-                        String raw = planFunction.optString("arguments", "{}");
-                        try {
-                            args = new JSONObject(raw.isEmpty() ? "{}" : raw);
-                        } catch (Exception ignored) {
-                            // empty plan is allowed
-                        }
-                        List<String> plan = parsePlan(args);
-                        if (!plan.isEmpty()) {
-                            agentRun.plan.clear();
-                            agentRun.plan.addAll(plan);
-                            agentRun.status = AgentRunStore.STATUS_RUNNING;
-                            agentRun.steps = 1;
-                            store.addEvent(agentRun, "plan", joinPlan(plan));
-                        }
-                    }
-                    JSONObject assistant = new JSONObject();
-                    assistant.put("role", "assistant");
-                    assistant.put("content", planning.rawMessage == null
-                            ? JSONObject.NULL : planning.rawMessage.opt("content"));
-                    assistant.put("tool_calls", planning.toolCalls);
-                    messages.put(assistant);
-                    JSONObject planResult = new JSONObject();
-                    String planText = joinPlan(agentRun.plan);
-                    planResult.put("role", "tool");
-                    JSONObject firstCall = planning.toolCalls.optJSONObject(0);
-                    planResult.put("tool_call_id", firstCall == null
-                            ? "plan" : firstCall.optString("id", "plan"));
-                    planResult.put("content", "План сохранён:\n" + planText);
-                    messages.put(planResult);
-                    if (listener != null) listener.onRunChanged(agentRun);
-                }
-            } catch (Exception e) {
+        if (agent && resume) {
+            int repaired = repairIncompleteToolCalls(messages);
+            if (repaired > 0) {
                 store.addEvent(agentRun, "status",
-                        "Планирование не удалось: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
-                if (listener != null) listener.onRunChanged(agentRun);
+                        "Восстановлены незавершённые tool calls: " + repaired);
             }
         }
         if (agent) {
@@ -251,8 +241,6 @@ public final class AgentEngine {
             assistant.put("tool_calls", result.toolCalls);
             messages.put(assistant);
 
-            boolean taskDone = false;
-            String taskSummary = "";
             for (int i = 0; i < result.toolCalls.length(); i++) {
                 if (cancelled.get()) {
                     return cancelledResult(context, provider, agentRun, store, listener);
@@ -271,7 +259,8 @@ public final class AgentEngine {
                     // the tool will report the missing arguments
                 }
 
-                if (agent && "agent_update_plan".equals(name)) {
+                if (agent && internalAllowed(profile, "agent_update_plan")
+                        && "agent_update_plan".equals(name)) {
                     List<String> plan = parsePlan(args);
                     agentRun.plan.clear();
                     agentRun.plan.addAll(plan);
@@ -285,13 +274,6 @@ public final class AgentEngine {
                     messages.put(toolMessage);
                     continue;
                 }
-                if (agent && "agent_task_done".equals(name)) {
-                    taskSummary = args.optString("summary",
-                            args.optString("text", "")).trim();
-                    taskDone = true;
-                    break;
-                }
-
                 if (listener != null) listener.onStatus("Использую инструмент: " + name);
                 if (agent) {
                     String argsPreview = args.toString();
@@ -302,21 +284,42 @@ public final class AgentEngine {
                     agentRun.status = AgentRunStore.STATUS_RUNNING;
                     if (listener != null) listener.onRunChanged(agentRun);
                 }
+                long toolStartedAt = System.currentTimeMillis();
+                long toolCallId = agent
+                        ? store.beginToolCall(agentRun, name, args, toolStartedAt) : 0;
                 String output;
-                if (agent && "agent_spawn".equals(name)) {
+                if (agent && internalAllowed(profile, "agent_spawn")
+                        && "agent_spawn".equals(name)) {
                     output = runSubagent(context, provider, sessionId, temperature,
                             agentRun, store, args, permissionPrompt, listener, cancelled);
-                } else if (agent && "agent_spawn_batch".equals(name)) {
+                } else if (agent && internalAllowed(profile, "agent_spawn_batch")
+                        && "agent_spawn_batch".equals(name)) {
                     output = runExploreBatch(context, provider, sessionId, temperature,
                             agentRun, store, args, listener, cancelled);
-                } else if (agent && !permissions.ask(name, mcp.permissionKey(name), args)) {
-                    output = "TOOL_ERROR: пользователь запретил инструмент \"" + name
-                            + "\". Не повторяй его без новой команды пользователя.";
+                } else if (agent && internalAllowed(profile, "agent_subagent_status")
+                        && "agent_subagent_status".equals(name)) {
+                    output = subagentStatus(store, agentRun, args);
+                } else if (agent && internalAllowed(profile, "agent_question")
+                        && "agent_question".equals(name)) {
+                    output = askUserQuestion(context, agentRun, store, args,
+                            permissionPrompt, cancelled);
                 } else {
-                    output = mcp.callTool(name, args);
+                    ToolSpec spec = registry.find(name);
+                    if (spec == null) {
+                        output = "TOOL_ERROR: инструмент \"" + name + "\" не найден";
+                    } else {
+                        output = gateway.execute(spec, args).text;
+                    }
                 }
-                if (output.length() > 8000) {
-                    output = output.substring(0, 8000) + "\n...[обрезано]";
+                if (agent) {
+                    String toolStatus = output.startsWith("TOOL_ERROR")
+                            ? (output.contains("пользователь запретил") ? "denied" : "error")
+                            : "ok";
+                    store.finishToolCall(toolCallId, output, toolStatus,
+                            System.currentTimeMillis());
+                }
+                if (output.length() > 16_000) {
+                    output = output.substring(0, 16_000) + "\n...[обрезано]";
                 }
                 if (agent && !output.startsWith("TOOL_ERROR")) {
                     addFileArtifact(store, agentRun, name, output);
@@ -333,30 +336,10 @@ public final class AgentEngine {
                 toolMessage.put("tool_call_id", id);
                 toolMessage.put("content", output);
                 messages.put(toolMessage);
-            }
-
-            if (taskDone) {
-                ProviderClient.Result doneResult = new ProviderClient.Result();
-                doneResult.text = taskSummary.isEmpty() ? lastText : taskSummary;
-                doneResult.model = ProviderClient.apiModel(provider);
-                doneResult.promptTokens = promptTokens;
-                doneResult.completionTokens = completionTokens;
-                doneResult.totalTokens = totalTokens;
-                doneResult.toolCallsCount = toolCalls;
-                doneResult.attachments = takeAttachments(mcp, agentRun);
-                agentRun.promptTokens = promptTokens;
-                agentRun.completionTokens = completionTokens;
-                agentRun.totalTokens = totalTokens;
-                agentRun.costUsd = totalCost(store, agentRun, provider,
-                        promptTokens, completionTokens);
-                doneResult.costUsd = agentRun.costUsd;
-                agentRun.lastText = doneResult.text;
-                agentRun.status = AgentRunStore.STATUS_DONE;
-                agentRun.resumable = false;
-                store.addEvent(agentRun, "assistant", doneResult.text);
-                AgentRunPersistence.delete(context, agentRun.id);
-                if (listener != null) listener.onRunChanged(agentRun);
-                return doneResult;
+                if (agent) {
+                    AgentRunPersistence.save(context, agentRun, messages, provider,
+                            temperature, maxSteps);
+                }
             }
 
             List<VisionAttachment> images = mcp.takeVisionImages();
@@ -417,6 +400,60 @@ public final class AgentEngine {
         return result;
     }
 
+    /**
+     * After process death a checkpoint can contain an assistant tool_calls
+     * message without all tool results. Fill the gaps with UNKNOWN so the model
+     * never retries a side effect blindly.
+     */
+    private static int repairIncompleteToolCalls(JSONArray messages) {
+        if (messages == null || messages.length() == 0) return 0;
+        java.util.Set<String> answered = new java.util.HashSet<>();
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject message = messages.optJSONObject(i);
+            if (message != null && "tool".equals(message.optString("role", ""))) {
+                String id = message.optString("tool_call_id", "");
+                if (!id.isEmpty()) answered.add(id);
+            }
+        }
+        JSONArray repairedMessages = new JSONArray();
+        int repaired = 0;
+        for (int i = 0; i < messages.length(); i++) {
+            JSONObject message = messages.optJSONObject(i);
+            if (message == null) continue;
+            repairedMessages.put(message);
+            if (!"assistant".equals(message.optString("role", ""))) continue;
+            JSONArray calls = message.optJSONArray("tool_calls");
+            if (calls == null) continue;
+            for (int j = 0; j < calls.length(); j++) {
+                JSONObject call = calls.optJSONObject(j);
+                if (call == null) continue;
+                String id = call.optString("id", "");
+                if (id.isEmpty() || answered.contains(id)) continue;
+                try {
+                    JSONObject tool = new JSONObject();
+                    tool.put("role", "tool");
+                    tool.put("tool_call_id", id);
+                    tool.put("content", "TOOL_ERROR: результат выполнения неизвестен "
+                            + "после перезапуска приложения. Не повторяй действие вслепую; "
+                            + "сначала проверь фактическое состояние (файл, календарь, "
+                            + "уведомление, отправку) и только потом продолжай.");
+                    repairedMessages.put(tool);
+                    answered.add(id);
+                    repaired++;
+                } catch (Exception ignored) {
+                    // skip malformed tool call
+                }
+            }
+        }
+        if (repaired > 0) {
+            while (messages.length() > 0) messages.remove(messages.length() - 1);
+            for (int i = 0; i < repairedMessages.length(); i++) {
+                messages.put(repairedMessages.opt(i));
+            }
+        }
+        return repaired;
+    }
+
     private static ProviderClient.Result cancelledResult(Context context,
                                                          ProviderStore.Provider provider,
                                                          AgentRunStore.Run run,
@@ -437,11 +474,59 @@ public final class AgentEngine {
         return result;
     }
 
-    private static void addAgentTools(JSONArray tools) throws Exception {
-        tools.put(agentPlanTool());
-        tools.put(agentDoneTool());
-        tools.put(agentSpawnTool());
-        tools.put(agentSpawnBatchTool());
+    private static void addAgentTools(JSONArray tools, AgentProfile profile) throws Exception {
+        if (internalAllowed(profile, "agent_update_plan")) tools.put(agentPlanTool());
+        if (internalAllowed(profile, "agent_spawn")) tools.put(agentSpawnTool());
+        if (internalAllowed(profile, "agent_spawn_batch")) tools.put(agentSpawnBatchTool());
+        if (internalAllowed(profile, "agent_subagent_status")) {
+            tools.put(agentSubagentStatusTool());
+        }
+        if (internalAllowed(profile, "agent_question")) tools.put(agentQuestionTool());
+    }
+
+    private static JSONObject agentQuestionTool() throws Exception {
+        JSONObject properties = new JSONObject();
+        JSONObject question = new JSONObject();
+        question.put("type", "string");
+        question.put("description", "Короткий вопрос пользователю");
+        properties.put("question", question);
+        JSONObject options = new JSONObject();
+        options.put("type", "array");
+        JSONObject item = new JSONObject();
+        item.put("type", "string");
+        options.put("items", item);
+        options.put("description", "2–4 коротких варианта ответа, если они уместны");
+        properties.put("options", options);
+        JSONArray required = new JSONArray();
+        required.put("question");
+        JSONObject parameters = new JSONObject();
+        parameters.put("type", "object");
+        parameters.put("properties", properties);
+        parameters.put("required", required);
+        return toolObject("agent_question",
+                "Задать пользователю уточняющий вопрос и дождаться ответа. "
+                        + "Используй только когда без ответа нельзя продолжить; "
+                        + "лучше дать 2–4 коротких варианта.",
+                parameters);
+    }
+
+    private static boolean internalAllowed(AgentProfile profile, String name) {
+        return profile == null || profile.allowedTools == null
+                || profile.allowedTools.contains(name);
+    }
+
+    private static JSONObject agentSubagentStatusTool() throws Exception {
+        JSONObject properties = new JSONObject();
+        JSONObject runId = new JSONObject();
+        runId.put("type", "string");
+        runId.put("description", "id фонового помощника; если не указан — все помощники текущей задачи");
+        properties.put("run_id", runId);
+        JSONObject parameters = new JSONObject();
+        parameters.put("type", "object");
+        parameters.put("properties", properties);
+        return toolObject("agent_subagent_status",
+                "Проверить фоновых помощников: статус, шаги, токены и готовый итог.",
+                parameters);
     }
 
     private static JSONObject agentSpawnBatchTool() throws Exception {
@@ -483,10 +568,13 @@ public final class AgentEngine {
         JSONObject type = new JSONObject();
         type.put("type", "string");
         type.put("description", "Тип помощника: explore — только чтение; "
+                + "researcher — веб-поиск и сводка; reviewer — проверка результата; "
                 + "writer — чтение и создание/перезапись текстовых файлов "
                 + "(только в режиме Агент).");
         JSONArray typeValues = new JSONArray();
         typeValues.put("explore");
+        typeValues.put("researcher");
+        typeValues.put("reviewer");
         typeValues.put("writer");
         type.put("enum", typeValues);
         properties.put("type", type);
@@ -498,6 +586,10 @@ public final class AgentEngine {
         context.put("type", "string");
         context.put("description", "Необязательный контекст: URI файлов, ссылки, факты");
         properties.put("context", context);
+        JSONObject background = new JSONObject();
+        background.put("type", "boolean");
+        background.put("description", "Запустить в фоне и проверить позже через agent_subagent_status");
+        properties.put("background", background);
         JSONArray required = new JSONArray();
         required.put("task");
         JSONObject parameters = new JSONObject();
@@ -532,23 +624,6 @@ public final class AgentEngine {
                 planParameters);
     }
 
-    private static JSONObject agentDoneTool() throws Exception {
-        JSONObject doneProperties = new JSONObject();
-        JSONObject summary = new JSONObject();
-        summary.put("type", "string");
-        summary.put("description", "Итог выполненной задачи для пользователя");
-        doneProperties.put("summary", summary);
-        JSONArray doneRequired = new JSONArray();
-        doneRequired.put("summary");
-        JSONObject doneParameters = new JSONObject();
-        doneParameters.put("type", "object");
-        doneParameters.put("properties", doneProperties);
-        doneParameters.put("required", doneRequired);
-        return toolObject("agent_task_done",
-                "Завершить задачу, когда цель действительно достигнута. Передай краткий итог.",
-                doneParameters);
-    }
-
     private static JSONObject toolObject(String name, String description,
                                          JSONObject parameters) throws Exception {
         JSONObject function = new JSONObject();
@@ -562,7 +637,7 @@ public final class AgentEngine {
     }
 
     private static void appendAgentInstructions(JSONArray messages, boolean planMode,
-                                                String goal) {
+                                                String goal, String profilePrompt) {
         if (messages == null || messages.length() == 0) return;
         JSONObject first = messages.optJSONObject(0);
         if (first == null || !"system".equals(first.optString("role", ""))) return;
@@ -581,10 +656,12 @@ public final class AgentEngine {
                     : "\n\nТЕКУЩАЯ ЗАДАЧА ПОЛЬЗОВАТЕЛЯ: " + goal.trim()
                     + "\nПлан и все действия должны относиться только к этой задаче. "
                     + "Не копируй план или действия из предыдущих сообщений.";
-            first.put("content", base + "\n\n[РЕЖИМ АГЕНТА]\n" + mode + task
-                    + "\n\nТвоё ПЕРВОЕ действие — вызов agent_update_plan с коротким планом "
-                    + "из 2–7 шагов; не вызывай другие инструменты и не давай финальный "
-                    + "ответ до этого. Затем выполняй шаги инструментами, проверяй результаты "
+            String profileText = profilePrompt == null || profilePrompt.trim().isEmpty()
+                    ? "" : "\n\n[ПРОФИЛЬ]\n" + profilePrompt.trim();
+            first.put("content", base + profileText + "\n\n[РЕЖИМ АГЕНТА]\n" + mode + task
+                    + "\n\nДля сложной задачи можешь сначала вызвать agent_update_plan "
+                    + "с коротким планом из 2–7 шагов; для простой задачи план не обязателен. "
+                    + "Затем выполняй шаги инструментами, проверяй результаты "
                     + "и при необходимости обновляй план. Не выдумывай данные: если инструмент "
                     + "вернул ошибку, попробуй другой способ или честно сообщи о проблеме. "
                     + "Для создания и записи файлов сначала вызови device_file_roots и "
@@ -615,79 +692,20 @@ public final class AgentEngine {
                     + "инструмент уже вернул запрошенные данные, не вызывай дополнительные "
                     + "инструменты для проверки. Если нужно независимое read-only "
                     + "исследование, можешь "
-                    + "запустить agent_spawn type=explore с задачей; для создания или "
+                    + "запустить agent_spawn type=explore с задачей; для веб-исследования "
+                    + "используй type=researcher, для проверки готового результата — "
+                    + "type=reviewer; для создания или "
                     + "перезаписи отдельного текстового файла в режиме Агент используй "
                     + "agent_spawn type=writer с задачей и нужным контекстом. Для нескольких "
                     + "независимых read-only задач используй agent_spawn_batch до 3 помощников. "
                     + "Они вернут краткий итог. Не выводи промежуточные рассуждения и фразы "
                     + "вроде «сейчас составлю» или «следующее предложение»: выдавай сразу "
-                    + "готовый результат. Когда цель достигнута, вызови agent_task_done с "
-                    + "кратким итогом. Не выполняй лишних действий.");
+                    + "готовый результат. Когда цель достигнута, ответь финальным текстом "
+                    + "без вызова инструментов. Не выполняй лишних действий.");
         } catch (Exception ignored) {
             // keep original system prompt
         }
     }
-
-    private static JSONArray filterPlanTools(JSONArray tools) {
-        JSONArray filtered = new JSONArray();
-        for (int i = 0; i < tools.length(); i++) {
-            JSONObject tool = tools.optJSONObject(i);
-            if (tool == null) continue;
-            JSONObject function = tool.optJSONObject("function");
-            String name = function == null ? "" : function.optString("name", "");
-            if (PLAN_TOOLS.contains(name)) filtered.put(tool);
-        }
-        return filtered;
-    }
-
-    private static final java.util.Set<String> PLAN_TOOLS = new java.util.HashSet<>(
-            java.util.Arrays.asList(
-                    "agent_update_plan",
-                    "agent_task_done",
-                    "agent_spawn",
-                    "agent_spawn_batch",
-                    "weather_get",
-                    "web_search",
-                    "currency_convert",
-                    "get_current_location",
-                    "device_file_search",
-                    "device_file_read",
-                    "device_file_roots",
-                    "device_file_backups",
-                    "device_video_analyze",
-                    "device_video_frames"));
-
-    private static final java.util.Set<String> SUBAGENT_TOOLS = new java.util.HashSet<>(
-            java.util.Arrays.asList(
-                    "weather_get",
-                    "web_search",
-                    "currency_convert",
-                    "get_current_location",
-                    "device_file_search",
-                    "device_file_read",
-                    "device_file_roots",
-                    "device_file_backups",
-                    "device_video_analyze",
-                    "device_video_frames",
-                    "device_battery_status",
-                    "device_network_status",
-                    "device_current_time"));
-
-    private static final java.util.Set<String> WRITER_TOOLS = new java.util.HashSet<>(
-            java.util.Arrays.asList(
-                    "weather_get",
-                    "web_search",
-                    "currency_convert",
-                    "get_current_location",
-                    "device_file_search",
-                    "device_file_read",
-                    "device_file_roots",
-                    "device_file_backups",
-                    "device_video_analyze",
-                    "device_video_frames",
-                    "device_file_create",
-                    "device_file_write",
-                    "device_current_time"));
 
     private static String runSubagent(Context context,
                                       ProviderStore.Provider provider,
@@ -701,16 +719,25 @@ public final class AgentEngine {
         String type = args.optString("type", "explore").trim().toLowerCase(
                 java.util.Locale.ROOT);
         if (type.isEmpty()) type = "explore";
-        if (!"explore".equals(type) && !"writer".equals(type)) {
-            return "TOOL_ERROR: поддерживаются type=explore и type=writer";
+        if (!"explore".equals(type) && !"researcher".equals(type)
+                && !"reviewer".equals(type) && !"writer".equals(type)) {
+            return "TOOL_ERROR: поддерживаются type=explore, researcher, reviewer и writer";
         }
         if ("writer".equals(type) && !AgentRunStore.MODE_AGENT.equals(parent.mode)) {
             return "TOOL_ERROR: writer доступен только в режиме Агент";
         }
+        String profileError = subagentProfileError(context, parent, type);
+        if (!profileError.isEmpty()) return profileError;
         String task = args.optString("task", "").trim();
         if (task.isEmpty()) return "TOOL_ERROR: укажите task для subagent";
         String extra = args.optString("context", "").trim();
-        AgentRunStore.Run child = store.startChild(sessionId, parent.id, task, type);
+        if (args.optBoolean("background", false)) {
+            return startBackgroundSubagent(context, provider, sessionId, temperature,
+                    parent, store, type, task, extra, permissionPrompt, listener);
+        }
+        ChatStore.Session childSession = createChildSession(context, sessionId, type,
+                task, extra);
+        AgentRunStore.Run child = store.startChild(childSession.id, parent.id, task, type);
         store.addEvent(child, "status", "Subagent " + type + " запущен");
         if (listener != null) listener.onRunChanged(parent);
         ProviderStore.Provider roleProvider =
@@ -718,12 +745,14 @@ public final class AgentEngine {
         store.addEvent(child, "status",
                 "Модель: " + ProviderClient.displayModel(roleProvider));
         try {
-            String summary = runSubagentLoop(context, roleProvider, sessionId, temperature,
-                    child, store, task, extra, type, permissionPrompt, cancelled);
+            String summary = runSubagentLoop(context, roleProvider, child.sessionId,
+                    temperature, child, store, task, extra, type, permissionPrompt, cancelled);
             if (cancelled != null && cancelled.get()) {
                 child.status = AgentRunStore.STATUS_CANCELLED;
                 child.lastText = "Задача отменена.";
                 store.addEvent(child, "status", "Subagent остановлен");
+                AgentRunPersistence.delete(context, child.id);
+                recordChildMessage(context, child.sessionId, "Задача отменена.", child.id);
                 if (listener != null) listener.onRunChanged(parent);
                 return "TOOL_ERROR: subagent остановлен";
             }
@@ -733,6 +762,9 @@ public final class AgentEngine {
                 child.lastText = summary;
                 child.resumable = false;
                 store.addEvent(child, "error", child.error);
+                AgentRunPersistence.delete(context, child.id);
+                recordChildMessage(context, child.sessionId, "Ошибка: " + child.error,
+                        child.id);
                 if (listener != null) listener.onRunChanged(parent);
                 return "TOOL_ERROR: " + child.error
                         + ". Если пользователь просит файл, повтори задачу и обязательно "
@@ -742,6 +774,8 @@ public final class AgentEngine {
             child.lastText = summary;
             child.resumable = false;
             store.addEvent(child, "assistant", summary);
+            AgentRunPersistence.delete(context, child.id);
+            recordChildMessage(context, child.sessionId, summary, child.id);
             if ("writer".equals(type)) {
                 for (AgentRunStore.Artifact artifact : child.artifacts) {
                     store.addArtifact(parent, artifact.name, artifact.uri, artifact.action);
@@ -753,8 +787,182 @@ public final class AgentEngine {
             child.status = AgentRunStore.STATUS_FAILED;
             child.error = e.getMessage() == null ? e.toString() : e.getMessage();
             store.addEvent(child, "error", child.error);
+            AgentRunPersistence.delete(context, child.id);
+            recordChildMessage(context, child.sessionId, "Ошибка: " + child.error,
+                    child.id);
             if (listener != null) listener.onRunChanged(parent);
             return "TOOL_ERROR: subagent " + type + ": " + child.error;
+        }
+    }
+
+    private static String startBackgroundSubagent(Context context,
+                                                  ProviderStore.Provider provider,
+                                                  String sessionId, float temperature,
+                                                  AgentRunStore.Run parent,
+                                                  AgentRunStore store,
+                                                  String type, String task, String extra,
+                                                  PermissionManager.Prompt permissionPrompt,
+                                                  Listener listener) {
+        ChatStore.Session childSession = createChildSession(context, sessionId, type,
+                task, extra);
+        AgentRunStore.Run child = store.startChild(childSession.id, parent.id, task, type);
+        store.addEvent(child, "status", "Фоновый subagent " + type + " запущен");
+        if (listener != null) listener.onRunChanged(parent);
+        ProviderStore.Provider roleProvider =
+                AgentRoleStore.providerFor(context, type, provider);
+        store.addEvent(child, "status",
+                "Модель: " + ProviderClient.displayModel(roleProvider));
+        AtomicBoolean childCancel = new AtomicBoolean(false);
+        backgroundStarted(childCancel);
+        BACKGROUND_EXECUTOR.execute(() -> {
+            try {
+                String summary = runSubagentLoop(context, roleProvider, child.sessionId,
+                        temperature, child, store, task, extra, type,
+                        "writer".equals(type) ? permissionPrompt : null, childCancel);
+                if (childCancel.get()) {
+                    child.status = AgentRunStore.STATUS_CANCELLED;
+                    child.lastText = "Задача отменена.";
+                    store.addEvent(child, "status", "Фоновый subagent остановлен");
+                    AgentRunPersistence.delete(context, child.id);
+                    recordChildMessage(context, child.sessionId, "Задача отменена.", child.id);
+                } else if ("writer".equals(type) && child.artifacts.isEmpty()) {
+                    child.status = AgentRunStore.STATUS_FAILED;
+                    child.error = "writer завершил задачу без создания или изменения файла";
+                    child.lastText = summary;
+                    child.resumable = false;
+                    store.addEvent(child, "error", child.error);
+                    AgentRunPersistence.delete(context, child.id);
+                    recordChildMessage(context, child.sessionId,
+                            "Ошибка: " + child.error, child.id);
+                } else {
+                    child.status = AgentRunStore.STATUS_DONE;
+                    child.lastText = summary;
+                    child.resumable = false;
+                    store.addEvent(child, "assistant", summary);
+                    AgentRunPersistence.delete(context, child.id);
+                    recordChildMessage(context, child.sessionId, summary, child.id);
+                    if ("writer".equals(type)) {
+                        for (AgentRunStore.Artifact artifact : child.artifacts) {
+                            store.addArtifact(parent, artifact.name, artifact.uri,
+                                    artifact.action);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                child.status = AgentRunStore.STATUS_FAILED;
+                child.error = e.getMessage() == null ? e.toString() : e.getMessage();
+                store.addEvent(child, "error", child.error);
+                AgentRunPersistence.delete(context, child.id);
+                recordChildMessage(context, child.sessionId, "Ошибка: " + child.error,
+                        child.id);
+            } finally {
+                backgroundFinished(childCancel);
+                if (listener != null) listener.onRunChanged(parent);
+            }
+        });
+        return "Фоновый помощник " + type + " запущен.\nrun_id: " + child.id
+                + "\nПроверь результат через agent_subagent_status с этим run_id. "
+                + "Не жди его синхронно и продолжай доступную работу.";
+    }
+
+    private static String subagentStatus(AgentRunStore store, AgentRunStore.Run parent,
+                                         JSONObject args) {
+        if (store == null || parent == null) return "TOOL_ERROR: нет активного запуска";
+        String requested = args.optString("run_id", "").trim();
+        List<AgentRunStore.Run> children = new ArrayList<>();
+        if (!requested.isEmpty()) {
+            AgentRunStore.Run child = store.get(requested);
+            if (child == null) return "TOOL_ERROR: помощник не найден: " + requested;
+            if (!parent.id.equals(child.parentRunId)) {
+                return "TOOL_ERROR: этот помощник не принадлежит текущей задаче";
+            }
+            children.add(child);
+        } else {
+            children.addAll(store.childrenOf(parent.id));
+        }
+        if (children.isEmpty()) {
+            return "Фоновых помощников у текущей задачи нет.";
+        }
+        StringBuilder out = new StringBuilder("Помощники текущей задачи:");
+        for (AgentRunStore.Run child : children) {
+            out.append("\n\nrun_id: ").append(child.id)
+                    .append("\ntype: ").append(child.agentId)
+                    .append("\nstatus: ").append(child.status)
+                    .append("\nшаги: ").append(child.steps)
+                    .append("\nтокены: ").append(child.totalTokens)
+                    .append("\nзадача: ").append(child.goal);
+            if (child.isActive()) {
+                out.append("\nещё выполняется");
+            } else if (AgentRunStore.STATUS_FAILED.equals(child.status)) {
+                out.append("\nошибка: ").append(child.error);
+            } else if (child.lastText != null && !child.lastText.isEmpty()) {
+                out.append("\nитог:\n").append(child.lastText);
+            }
+            if (child.costUsd > 0) out.append("\nстоимость: $").append(child.costUsd);
+        }
+        return out.toString();
+    }
+
+    private static String subagentProfileError(Context context,
+                                               AgentRunStore.Run parent,
+                                               String type) {
+        AgentProfile parentProfile = AgentProfileStore.get(context, parent.agentId);
+        AgentProfile childProfile = AgentProfileStore.get(context, type);
+        if (parentProfile.allowedTools == null) return "";
+        for (String tool : childProfile.allowedTools) {
+            if (!parentProfile.allowedTools.contains(tool)) {
+                return "TOOL_ERROR: профиль " + parentProfile.name
+                        + " не даёт помощнику " + childProfile.name
+                        + " доступ к инструменту " + tool;
+            }
+        }
+        return "";
+    }
+
+    private static String askUserQuestion(Context context, AgentRunStore.Run run,
+                                           AgentRunStore store, JSONObject args,
+                                           PermissionManager.Prompt prompt,
+                                           AtomicBoolean cancelled) {
+        QuestionManager.Prompt questionPrompt = prompt instanceof QuestionManager.Prompt
+                ? (QuestionManager.Prompt) prompt : null;
+        String question = args.optString("question", "").trim();
+        List<String> options = new ArrayList<>();
+        JSONArray array = args.optJSONArray("options");
+        if (array != null) {
+            for (int i = 0; i < array.length() && options.size() < 4; i++) {
+                String value = array.optString(i, "").trim();
+                if (!value.isEmpty()) options.add(value);
+            }
+        }
+        return QuestionManager.ask(context, questionPrompt, run, store,
+                cancelled, question, options);
+    }
+
+    private static ChatStore.Session createChildSession(Context context,
+                                                        String parentSessionId,
+                                                        String type, String task,
+                                                        String extra) {
+        ChatStore chat = new ChatStore(context);
+        ChatStore.Session session = chat.createChild(parentSessionId,
+                childTitle(type, task));
+        chat.append(session.id, "user",
+                task + (extra == null || extra.isEmpty() ? "" : "\n\nКонтекст:\n" + extra));
+        return session;
+    }
+
+    private static String childTitle(String type, String task) {
+        String text = task == null ? "" : task.replaceAll("\\s+", " ").trim();
+        if (text.length() > 60) text = text.substring(0, 60) + "…";
+        return "Помощник " + type + ": " + text;
+    }
+
+    private static void recordChildMessage(Context context, String sessionId,
+                                           String text, String runId) {
+        if (sessionId == null || sessionId.isEmpty() || text == null) return;
+        try {
+            new ChatStore(context).append(sessionId, "assistant", text, runId);
+        } catch (Exception ignored) {
+            // child transcript is best effort; the run events remain
         }
     }
 
@@ -774,6 +982,7 @@ public final class AgentEngine {
         final List<AgentRunStore.Run> children = new ArrayList<>();
         final List<String> taskTexts = new ArrayList<>();
         final List<String> contexts = new ArrayList<>();
+        ChatStore childChat = new ChatStore(context);
         for (int i = 0; i < count; i++) {
             Object item = tasks.opt(i);
             String task = "";
@@ -786,7 +995,12 @@ public final class AgentEngine {
                 task = String.valueOf(item).trim();
             }
             if (task.isEmpty()) continue;
-            AgentRunStore.Run child = store.startChild(sessionId, parent.id, task, "explore");
+            ChatStore.Session childSession = childChat.createChild(sessionId,
+                    childTitle("explore", task));
+            childChat.append(childSession.id, "user",
+                    task + (extra.isEmpty() ? "" : "\n\nКонтекст:\n" + extra));
+            AgentRunStore.Run child = store.startChild(childSession.id, parent.id,
+                    task, "explore");
             store.addEvent(child, "status", "Subagent explore запущен параллельно");
             children.add(child);
             taskTexts.add(task);
@@ -807,9 +1021,9 @@ public final class AgentEngine {
                 final String extra = contexts.get(i);
                 futures.add(executor.submit(() -> {
                     try {
-                        String summary = runSubagentLoop(context, roleProvider, sessionId,
-                                temperature, child, store, task, extra, "explore",
-                                null, cancelled);
+                        String summary = runSubagentLoop(context, roleProvider,
+                                child.sessionId, temperature, child, store, task, extra,
+                                "explore", null, cancelled);
                         if (cancelled != null && cancelled.get()) {
                             child.status = AgentRunStore.STATUS_CANCELLED;
                             child.lastText = "Задача отменена.";
@@ -820,11 +1034,13 @@ public final class AgentEngine {
                             child.resumable = false;
                             store.addEvent(child, "assistant", summary);
                         }
+                        AgentRunPersistence.delete(context, child.id);
                         return summary;
                     } catch (Exception e) {
                         child.status = AgentRunStore.STATUS_FAILED;
                         child.error = e.getMessage() == null ? e.toString() : e.getMessage();
                         store.addEvent(child, "error", child.error);
+                        AgentRunPersistence.delete(context, child.id);
                         return "Ошибка помощника: " + child.error;
                     }
                 }));
@@ -844,6 +1060,8 @@ public final class AgentEngine {
                 }
                 out.append("\n\n").append(i + 1).append(". ")
                         .append(taskTexts.get(i)).append("\n").append(summary);
+                AgentRunStore.Run linked = children.get(i);
+                childChat.append(linked.sessionId, "assistant", summary, linked.id);
             }
             return out.toString();
         } finally {
@@ -862,32 +1080,17 @@ public final class AgentEngine {
                                           PermissionManager.Prompt permissionPrompt,
                                           AtomicBoolean cancelled) throws Exception {
         boolean writer = "writer".equals(type);
+        AgentProfile profile = AgentProfileStore.get(context, type);
         McpManager mcp = new McpManager(context);
-        JSONArray tools = filterTools(mcp.toolsForEnabled(),
-                writer ? WRITER_TOOLS : SUBAGENT_TOOLS);
-        PermissionManager permissions = writer
-                ? new PermissionManager(context, permissionPrompt, child, store, cancelled)
-                : null;
+        ToolRegistry registry = ToolRegistry.from(mcp);
+        JSONArray tools = registry.jsonTools(profile.allowedTools);
+        PermissionManager permissions = new PermissionManager(context,
+                writer ? permissionPrompt : null, child, store, cancelled);
+        ToolGateway gateway = new ToolGateway(context, mcp, permissions);
         JSONArray messages = new JSONArray();
         JSONObject system = new JSONObject();
         system.put("role", "system");
-        system.put("content", writer
-                ? "Ты вспомогательный агент writer. Можешь искать и читать файлы, "
-                + "анализировать видео, пользоваться поиском и создавать или перезаписывать "
-                + "текстовые файлы в разрешённых SAF-папках. Перед созданием получи "
-                + "folder_uri через device_file_roots и передай его без изменений. "
-                + "Не удаляй, не перемещай и не отправляй файлы, не управляй музыкой и "
-                + "не задавай вопросов пользователю. Любая запись требует подтверждения. "
-                + "Если задача просит создать, записать или изменить файл, это обязательный "
-                + "шаг: вызови device_file_create или device_file_write и только потом "
-                + "заверши задачу. Не заканчивай одной текстовой сводкой без записи файла. "
-                + "Верни краткий итог: что создано или изменено, имя файла и URI."
-                : "Ты вспомогательный агент explore. Работай только с чтением: "
-                + "погода, поиск, курсы, геолокация, поиск/чтение файлов, папки, "
-                + "backup'ы, анализ видео, статус батареи/сети и текущее время. "
-                + "Не создавай, не изменяй, не удаляй и не перемещай файлы, не управляй "
-                + "музыкой, не отправляй вложения и не задавай вопросов пользователю. "
-                + "Верни краткий фактический итог с путями URI и ссылками, если они важны.");
+        system.put("content", profile.systemPrompt);
         messages.put(system);
         JSONObject user = new JSONObject();
         user.put("role", "user");
@@ -895,11 +1098,23 @@ public final class AgentEngine {
         messages.put(user);
 
         String lastText = "";
-        int maxSteps = 8;
+        int maxSteps = profile.steps > 0 ? profile.steps : 8;
+        AgentRunPersistence.save(context, child, messages, provider,
+                temperature, maxSteps);
+        long deadline = System.currentTimeMillis() + 240_000L;
         for (int step = 0; step < maxSteps; step++) {
             if (cancelled != null && cancelled.get()) return "Задача отменена.";
+            if (System.currentTimeMillis() > deadline) {
+                throw new IllegalStateException("Достигнут лимит времени subagent (4 мин)");
+            }
+            if (child.totalTokens > 180_000) {
+                throw new IllegalStateException("Достигнут лимит токенов subagent");
+            }
             child.steps = step + 1;
+            child.resumable = true;
             store.update(child);
+            AgentRunPersistence.save(context, child, messages, provider,
+                    temperature, maxSteps);
             ProviderClient.Result result = ProviderClient.chat(
                     provider, messages, sessionId, temperature, tools, null);
             child.promptTokens += result.promptTokens;
@@ -936,16 +1151,19 @@ public final class AgentEngine {
                     // tool will report bad args
                 }
                 store.addEvent(child, "tool", name);
-                String output;
-                if (permissions != null
-                        && !permissions.ask(name, mcp.permissionKey(name), args)) {
-                    output = "TOOL_ERROR: пользователь запретил инструмент \"" + name
-                            + "\". Не повторяй его без новой команды пользователя.";
-                } else {
-                    output = mcp.callTool(name, args);
-                }
-                if (output.length() > 6000) {
-                    output = output.substring(0, 6000) + "\n...[обрезано]";
+                long toolStartedAt = System.currentTimeMillis();
+                long toolCallId = store.beginToolCall(child, name, args, toolStartedAt);
+                ToolSpec spec = registry.find(name);
+                String output = spec == null
+                        ? "TOOL_ERROR: инструмент \"" + name + "\" не найден"
+                        : gateway.execute(spec, args).text;
+                String toolStatus = output.startsWith("TOOL_ERROR")
+                        ? (output.contains("пользователь запретил") ? "denied" : "error")
+                        : "ok";
+                store.finishToolCall(toolCallId, output, toolStatus,
+                        System.currentTimeMillis());
+                if (output.length() > 16_000) {
+                    output = output.substring(0, 16_000) + "\n...[обрезано]";
                 }
                 if (!output.startsWith("TOOL_ERROR")) {
                     addFileArtifact(store, child, name, output);
@@ -957,9 +1175,13 @@ public final class AgentEngine {
                 toolMessage.put("tool_call_id", id);
                 toolMessage.put("content", output);
                 messages.put(toolMessage);
+                AgentRunPersistence.save(context, child, messages, provider,
+                        temperature, maxSteps);
                 mcp.takeAttachments();
             }
             appendVisionImages(messages, mcp.takeVisionImages());
+            AgentRunPersistence.save(context, child, messages, provider,
+                    temperature, maxSteps);
         }
         return lastText.isEmpty()
                 ? "Subagent не успел завершить задачу за " + maxSteps + " шагов."

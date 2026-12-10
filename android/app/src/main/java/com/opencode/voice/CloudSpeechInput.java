@@ -43,6 +43,7 @@ public class CloudSpeechInput implements SpeechInput {
     private volatile boolean active;
     private volatile boolean canceled;
     private volatile boolean stopRequested;
+    private volatile long silenceMs = SILENCE_MS;
     private volatile AudioRecord recorder;
     private AudioManager audioManager;
     private volatile boolean usingSco;
@@ -61,26 +62,28 @@ public class CloudSpeechInput implements SpeechInput {
 
     @Override
     public void start() {
-        startInternal(false);
+        startInternal(false, SpeechInput.pauseMs(context));
     }
 
     @Override
     public void start(boolean offline) {
-        startInternal(false);
+        startInternal(false, SpeechInput.pauseMs(context));
     }
 
     @Override
     public void startContinuous(long silenceMs) {
-        startInternal(false);
+        startInternal(false, silenceMs);
     }
 
     @Override
     public void startForBargeIn(long silenceMs) {
-        startInternal(true);
+        startInternal(true, silenceMs);
     }
 
-    private void startInternal(boolean bargeIn) {
+    private void startInternal(boolean bargeIn, long requestedSilenceMs) {
         mainHandler.post(() -> {
+            silenceMs = Math.max(1_000L, Math.min(30_000L,
+                    requestedSilenceMs > 0 ? requestedSilenceMs : SILENCE_MS));
             cancelInternal(false);
             final ProviderStore.Provider provider = new ProviderStore(context).active();
             if (!provider.cloudSttReady()) {
@@ -164,9 +167,11 @@ public class CloudSpeechInput implements SpeechInput {
                 }
                 lastSpeechAt = now;
             }
-            if (speechStarted && now - lastSpeechAt >= SILENCE_MS) break;
-            if (!speechStarted && now - startedAt >= NO_SPEECH_MS) break;
-            if (now - startedAt >= MAX_RECORD_MS) break;
+            if (speechStarted && now - lastSpeechAt >= silenceMs) break;
+            if (!speechStarted && now - startedAt >= Math.max(NO_SPEECH_MS, silenceMs + 3_000L)) {
+                break;
+            }
+            if (now - startedAt >= Math.max(MAX_RECORD_MS, silenceMs + 15_000L)) break;
         }
 
         releaseRecorder();

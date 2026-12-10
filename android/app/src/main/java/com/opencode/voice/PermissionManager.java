@@ -26,6 +26,8 @@ public final class PermissionManager {
     public static final String RISK_CONFIRM = "confirm";
     public static final String RISK_DESTRUCTIVE = "destructive";
 
+    public static final String PREF_VOICE_PROMPT = "voicePermissionPrompt";
+
     public static final String POLICY_DEFAULT = "default";
     public static final String POLICY_ALLOW = "allow";
     public static final String POLICY_ASK = "ask";
@@ -36,29 +38,6 @@ public final class PermissionManager {
     public static final String ACTION_DENY = "com.opencode.voice.permission.DENY";
     public static final String EXTRA_REQUEST_ID = "request_id";
     public static final String EXTRA_NOTIFICATION_ID = "notification_id";
-
-    private static final Set<String> SAFE_TOOLS = new HashSet<>(Arrays.asList(
-            "weather_get",
-            "web_search",
-            "currency_convert",
-            "get_current_location",
-            "device_file_search",
-            "device_file_read",
-            "device_file_roots",
-            "device_file_backups",
-            "device_video_analyze",
-            "device_video_frames",
-            "device_music_control",
-            "device_battery_status",
-            "device_network_status",
-            "device_current_time"));
-
-    private static final Set<String> DESTRUCTIVE_TOOLS = new HashSet<>(Arrays.asList(
-            "device_file_write",
-            "device_file_edit",
-            "device_file_delete",
-            "device_file_move",
-            "device_file_restore"));
 
     private static final ConcurrentHashMap<String, Callback> PENDING =
             new ConcurrentHashMap<>();
@@ -84,15 +63,19 @@ public final class PermissionManager {
         public final String risk;
         public final String title;
         public final String details;
+        public final String action;
+        public final String resource;
         public final JSONObject arguments;
 
-        private Request(String tool, String risk, String title,
-                        String details, JSONObject arguments) {
+        private Request(String tool, String risk, String title, String details,
+                        String action, String resource, JSONObject arguments) {
             this.id = "perm_" + UUID.randomUUID().toString().replace("-", "");
             this.tool = tool;
             this.risk = risk;
             this.title = title;
             this.details = details;
+            this.action = action;
+            this.resource = resource;
             this.arguments = arguments;
         }
 
@@ -137,67 +120,28 @@ public final class PermissionManager {
     }
 
     public static int grantCount(Context context) {
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_GRANTS, "");
-        if (raw == null || raw.isEmpty()) return 0;
-        try {
-            JSONObject grants = new JSONObject(raw);
-            int count = 0;
-            java.util.Iterator<String> keys = grants.keys();
-            while (keys.hasNext()) {
-                if (grants.optBoolean(keys.next(), false)) count++;
-            }
-            return count;
-        } catch (Exception ignored) {
-            return 0;
-        }
+        return grants(context).size();
     }
 
     public static int grantCountForServer(Context context, String serverId) {
         if (serverId == null || serverId.isEmpty()) return 0;
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_GRANTS, "");
-        if (raw == null || raw.isEmpty()) return 0;
         String prefix = "mcp_" + serverId.replaceAll("[^a-zA-Z0-9_-]", "_") + "_";
-        try {
-            JSONObject grants = new JSONObject(raw);
-            int count = 0;
-            java.util.Iterator<String> keys = grants.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                if (grants.optBoolean(key, false) && grantBelongsToServer(key, serverId, prefix)) {
-                    count++;
-                }
-            }
-            return count;
-        } catch (Exception ignored) {
-            return 0;
+        int count = 0;
+        for (String key : grants(context).keySet()) {
+            if (grantBelongsToServer(key, serverId, prefix)) count++;
         }
+        return count;
     }
 
     public static void clearGrantsForServer(Context context, String serverId) {
         if (serverId == null || serverId.isEmpty()) return;
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_GRANTS, "");
-        if (raw == null || raw.isEmpty()) return;
         String prefix = "mcp_" + serverId.replaceAll("[^a-zA-Z0-9_-]", "_") + "_";
-        try {
-            JSONObject grants = new JSONObject(raw);
-            java.util.Iterator<String> keys = grants.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                if (grantBelongsToServer(key, serverId, prefix)) {
-                    grants.remove(key);
-                    keys = grants.keys();
-                }
-            }
-            prefs.edit().putString(KEY_GRANTS, grants.toString()).apply();
-        } catch (Exception ignored) {
-            // best effort
+        java.util.Map<String, Boolean> grants = grants(context);
+        java.util.Iterator<String> keys = grants.keySet().iterator();
+        while (keys.hasNext()) {
+            if (grantBelongsToServer(keys.next(), serverId, prefix)) keys.remove();
         }
+        saveGrants(context, grants);
     }
 
     private static boolean grantBelongsToServer(String key, String serverId, String customPrefix) {
@@ -207,15 +151,60 @@ public final class PermissionManager {
         if ("builtin_music".equals(serverId)) return "device_music_control".equals(key);
         if ("builtin_location".equals(serverId)) return "get_current_location".equals(key);
         if ("builtin_weather".equals(serverId)) return "weather_get".equals(key);
-        if ("builtin_search".equals(serverId)) return "web_search".equals(key);
+        if ("builtin_search".equals(serverId)) {
+            return "web_search".equals(key) || "web_fetch".equals(key);
+        }
         if ("builtin_currency".equals(serverId)) return "currency_convert".equals(key);
         return key.startsWith(customPrefix);
     }
 
     public static void clearGrants(Context context) {
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        prefs.edit().remove(KEY_GRANTS).apply();
+        AppDatabase.get(context).replaceGrants(new java.util.LinkedHashMap<>());
+        AppDatabase.get(context).markMigrated("grants");
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().remove(KEY_GRANTS).apply();
+    }
+
+    private static java.util.Map<String, Boolean> grants(Context context) {
+        AppDatabase database = AppDatabase.get(context);
+        if (!database.isMigrated("grants")) {
+            java.util.Map<String, Boolean> imported = new java.util.LinkedHashMap<>();
+            SharedPreferences prefs = context.getApplicationContext()
+                    .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_GRANTS, "");
+            if (raw != null && !raw.isEmpty()) {
+                try {
+                    JSONObject object = new JSONObject(raw);
+                    java.util.Iterator<String> keys = object.keys();
+                    while (keys.hasNext()) {
+                        String key = keys.next();
+                        if (object.optBoolean(key, false)) imported.put(key, true);
+                    }
+                } catch (Exception ignored) {
+                    // corrupted grants are treated as empty
+                }
+            }
+            database.replaceGrants(imported);
+            database.markMigrated("grants");
+            return imported;
+        }
+        return database.loadGrants();
+    }
+
+    private static void saveGrants(Context context, java.util.Map<String, Boolean> grants) {
+        AppDatabase.get(context).replaceGrants(grants);
+        JSONObject object = new JSONObject();
+        try {
+            for (java.util.Map.Entry<String, Boolean> entry : grants.entrySet()) {
+                if (Boolean.TRUE.equals(entry.getValue())) object.put(entry.getKey(), true);
+            }
+        } catch (Exception ignored) {
+            // backup is best effort
+        }
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_GRANTS, object.toString()).apply();
     }
 
     public static String serverKey(String serverId) {
@@ -279,22 +268,12 @@ public final class PermissionManager {
     }
 
     public static boolean hasGrant(Context context, String tool) {
-        SharedPreferences prefs = context.getApplicationContext()
-                .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String raw = prefs.getString(KEY_GRANTS, "");
-        if (raw == null || raw.isEmpty() || tool == null) return false;
-        try {
-            return new JSONObject(raw).optBoolean(tool, false);
-        } catch (Exception ignored) {
-            return false;
-        }
+        if (tool == null) return false;
+        return Boolean.TRUE.equals(grants(context).get(tool));
     }
 
     public static String riskOf(String tool) {
-        if (tool == null) return RISK_CONFIRM;
-        if (SAFE_TOOLS.contains(tool)) return RISK_SAFE;
-        if (DESTRUCTIVE_TOOLS.contains(tool)) return RISK_DESTRUCTIVE;
-        return RISK_CONFIRM;
+        return ToolCatalog.riskOf(tool);
     }
 
     public boolean ask(String tool, JSONObject arguments) {
@@ -302,22 +281,40 @@ public final class PermissionManager {
     }
 
     public boolean ask(String tool, String policyKey, JSONObject arguments) {
+        return ask(tool, policyKey, ToolCatalog.actionOf(tool),
+                ToolCatalog.resourceOf(tool, arguments), arguments);
+    }
+
+    public boolean ask(String tool, String policyKey, String action, String resource,
+                       JSONObject arguments) {
         String risk = riskOf(tool);
         synchronized (this) {
             if (deniedTools.contains(tool)) return false;
         }
-        String policy = policyFor(context, policyKey);
-        if (POLICY_DENY.equals(policy)) {
-            audit("error", "Запрещено настройкой: " + titleOf(tool));
+        String ruleEffect = PermissionRuleStore.evaluate(context, action, resource);
+        if (POLICY_DENY.equals(ruleEffect)) {
+            audit("error", "Запрещено правилом: " + titleOf(tool));
             return false;
         }
-        if (POLICY_ALLOW.equals(policy) && !RISK_DESTRUCTIVE.equals(risk)) {
-            audit("permission", "Разрешено настройкой: " + titleOf(tool));
+        if (POLICY_ALLOW.equals(ruleEffect) && !RISK_DESTRUCTIVE.equals(risk)) {
+            audit("permission", "Разрешено правилом: " + titleOf(tool));
             return true;
         }
-        if (POLICY_DEFAULT.equals(policy) && RISK_SAFE.equals(risk)) return true;
-        if (!RISK_DESTRUCTIVE.equals(risk) && isGranted(tool)) {
-            return true;
+        boolean forceAsk = POLICY_ASK.equals(ruleEffect);
+        if (!forceAsk) {
+            String policy = policyFor(context, policyKey);
+            if (POLICY_DENY.equals(policy)) {
+                audit("error", "Запрещено настройкой: " + titleOf(tool));
+                return false;
+            }
+            if (POLICY_ALLOW.equals(policy) && !RISK_DESTRUCTIVE.equals(risk)) {
+                audit("permission", "Разрешено настройкой: " + titleOf(tool));
+                return true;
+            }
+            if (POLICY_DEFAULT.equals(policy) && RISK_SAFE.equals(risk)) return true;
+            if (!RISK_DESTRUCTIVE.equals(risk) && isGranted(tool)) {
+                return true;
+            }
         }
         if (prompt == null) {
             audit("error", "Нет UI для подтверждения: " + toolOf(tool));
@@ -325,7 +322,12 @@ public final class PermissionManager {
         }
 
         Request request = new Request(tool, risk, titleOf(tool),
-                detailsOf(tool, risk, arguments), arguments);
+                detailsOf(tool, risk, action, resource, arguments),
+                action, resource, arguments);
+        AppDatabase.get(context).beginPermissionRequest(request.id,
+                run == null ? "" : run.id,
+                run == null ? "" : run.sessionId,
+                tool, action, resource, risk, request.title, request.details);
         CountDownLatch latch = new CountDownLatch(1);
         boolean[] allow = {false};
         boolean[] remember = {false};
@@ -354,6 +356,8 @@ public final class PermissionManager {
         }
 
         if (!answered) {
+            AppDatabase.get(context).finishPermissionRequest(request.id,
+                    cancelled != null && cancelled.get() ? "cancelled" : "timeout");
             prompt.cancel(request);
             if (run != null && store != null) {
                 run.status = AgentRunStore.STATUS_RUNNING;
@@ -363,6 +367,8 @@ public final class PermissionManager {
             return false;
         }
 
+        AppDatabase.get(context).finishPermissionRequest(request.id,
+                allow[0] ? "allowed" : "denied");
         if (run != null && store != null) {
             run.status = AgentRunStore.STATUS_RUNNING;
             store.addEvent(run, allow[0] ? "permission" : "error",
@@ -375,7 +381,7 @@ public final class PermissionManager {
             return false;
         }
         if (remember[0] && !request.isDestructive()) {
-            grant(tool);
+            PermissionRuleStore.add(context, action, resource, POLICY_ALLOW);
         }
         return true;
     }
@@ -386,32 +392,8 @@ public final class PermissionManager {
         }
     }
 
-    private synchronized boolean isGranted(String tool) {
-        String raw = prefs.getString(KEY_GRANTS, "");
-        if (raw == null || raw.isEmpty()) return false;
-        try {
-            return new JSONObject(raw).optBoolean(tool, false);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private synchronized void grant(String tool) {
-        JSONObject grants = new JSONObject();
-        String raw = prefs.getString(KEY_GRANTS, "");
-        if (raw != null && !raw.isEmpty()) {
-            try {
-                grants = new JSONObject(raw);
-            } catch (Exception ignored) {
-                // corrupted grants are reset
-            }
-        }
-        try {
-            grants.put(tool, true);
-            prefs.edit().putString(KEY_GRANTS, grants.toString()).apply();
-        } catch (Exception ignored) {
-            // best effort
-        }
+    private boolean isGranted(String tool) {
+        return hasGrant(context, tool);
     }
 
     private static String toolOf(String tool) {
@@ -422,53 +404,15 @@ public final class PermissionManager {
     }
 
     private static String titleOf(String tool) {
-        if (tool == null) return "Инструмент";
-        switch (tool) {
-            case "weather_get": return "Погода";
-            case "web_search": return "Поиск в интернете";
-            case "currency_convert": return "Курсы валют";
-            case "get_current_location": return "Геолокация";
-            case "device_file_search": return "Поиск файлов";
-            case "device_file_read": return "Чтение файла";
-            case "device_video_analyze": return "Анализ видео";
-            case "device_video_frames": return "Дополнительные кадры видео";
-            case "device_file_send_to_chat": return "Отправить файл в чат";
-            case "device_file_roots": return "Папки доступа";
-            case "device_file_create": return "Создание файла";
-            case "device_file_write": return "Изменение файла";
-            case "device_file_delete": return "Удаление файла";
-            case "device_file_copy": return "Копирование файла";
-            case "device_file_move": return "Перемещение файла";
-            case "device_file_restore": return "Восстановление файла";
-            case "device_file_backups": return "Резервные копии";
-            case "device_music_control": return "Управление музыкой";
-            case "device_open_url": return "Открытие ссылки";
-            case "device_open_app": return "Открытие приложения";
-            case "device_set_alarm": return "Будильник";
-            case "device_set_timer": return "Таймер";
-            case "device_share_text": return "Поделиться текстом";
-            case "device_notify": return "Уведомление";
-            case "device_battery_status": return "Батарея";
-            case "device_network_status": return "Сеть";
-            case "device_current_time": return "Текущее время";
-            case "device_add_calendar_event": return "Событие календаря";
-            case "device_set_reminder": return "Напоминание";
-            default:
-                if (tool.startsWith("mcp_")) {
-                    String name = tool.substring(4);
-                    int split = name.indexOf('_');
-                    if (split >= 0 && split + 1 < name.length()) {
-                        name = name.substring(split + 1);
-                    }
-                    return "MCP: " + name;
-                }
-                return tool;
-        }
+        return ToolCatalog.titleOf(tool);
     }
 
-    private String detailsOf(String tool, String risk, JSONObject arguments) {
+    private String detailsOf(String tool, String risk, String action, String resource,
+                             JSONObject arguments) {
         StringBuilder out = new StringBuilder();
         out.append("Инструмент: ").append(toolOf(tool));
+        out.append("\nДействие: ").append(action);
+        out.append("\nРесурс: ").append(resource);
         boolean fileChange = "device_file_create".equals(tool)
                 || "device_file_write".equals(tool)
                 || "device_file_delete".equals(tool)

@@ -1,0 +1,53 @@
+package com.opencode.voice;
+
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static androidx.test.espresso.matcher.ViewMatchers.withText;
+
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+
+import com.google.android.material.tabs.TabLayout;
+
+import android.view.View;
+import android.view.ViewGroup;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+@RunWith(AndroidJUnit4.class)
+public class SettingsUiTest {
+    @Test
+    public void ruleDialogPresetFillsActionAndResource() {
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 5) {
+                    tabs.getTabAt(5).select();
+                }
+            });
+            onView(withText("Добавить правило")).perform(scrollTo(), click());
+            onView(withText("Шаблон: вручную")).perform(click());
+            onView(withText("Файлы: запись")).perform(click());
+            onView(withText("Шаблон: Файлы: запись")).check(matches(isDisplayed()));
+            onView(withText("files.write")).check(matches(isDisplayed()));
+            onView(withText("Отмена")).perform(click());
+        }
+    }
+
+    private static TabLayout findTabs(View view) {
+        if (view instanceof TabLayout) return (TabLayout) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                TabLayout found = findTabs(group.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+}

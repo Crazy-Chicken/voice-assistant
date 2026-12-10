@@ -22,6 +22,8 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -96,6 +98,7 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton ttsProviderModelButton;
     private MaterialButton ttsProviderVoiceButton;
     private MaterialButton offlineSpeechButton;
+    private MaterialButton voicePauseButton;
     private LinearLayout androidTtsGroup;
     private View ttsRateBlock;
     private View ttsPitchBlock;
@@ -110,6 +113,8 @@ public class SettingsActivity extends AppCompatActivity {
     private LinearLayout statsContainer;
     private LinearLayout mcpContainer;
     private LinearLayout toolsContainer;
+    private LinearLayout rulesContainer;
+    private MaterialButton resetRulesButton;
     private McpManager mcpManager;
     private PromptCommandStore commandStore;
     private LinearLayout commandsContainer;
@@ -271,6 +276,7 @@ public class SettingsActivity extends AppCompatActivity {
                 if (tab.getPosition() == 5) {
                     refreshToolsList();
                     refreshMcpList();
+                    refreshPermissionRules();
                 }
             }
 
@@ -934,6 +940,16 @@ public class SettingsActivity extends AppCompatActivity {
         sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или не настроено, используется Android SpeechRecognizer."));
         content.addView(sttCard);
 
+        content.addView(sectionTitle("Пауза перед отправкой"));
+        MaterialCardView pauseCard = card();
+        LinearLayout pauseContent = cardContent(pauseCard);
+        voicePauseButton = secondaryButton("");
+        updateVoicePauseButton();
+        voicePauseButton.setOnClickListener(v -> showVoicePauseDialog());
+        pauseContent.addView(voicePauseButton);
+        pauseContent.addView(muted("Сколько ждать тишины, прежде чем отправить запрос. Больше — время подумать и договорить, но ответ начнётся позже. По умолчанию 8 секунд."));
+        content.addView(pauseCard);
+
         content.addView(sectionTitle("Озвучивание ответов"));
         MaterialCardView ttsCard = card();
         LinearLayout ttsContent = cardContent(ttsCard);
@@ -990,7 +1006,68 @@ public class SettingsActivity extends AppCompatActivity {
         ttsContent.addView(ttsRouteText);
         ttsContent.addView(muted("Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если сервер вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
         content.addView(ttsCard);
+
+        content.addView(sectionTitle("Голосовые подтверждения"));
+        MaterialCardView permissionVoiceCard = card();
+        LinearLayout permissionVoiceContent = cardContent(permissionVoiceCard);
+        LinearLayout permissionVoiceRow = new LinearLayout(this);
+        permissionVoiceRow.setOrientation(LinearLayout.HORIZONTAL);
+        permissionVoiceRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout permissionVoiceText = new LinearLayout(this);
+        permissionVoiceText.setOrientation(LinearLayout.VERTICAL);
+        TextView permissionVoiceTitle = new TextView(this);
+        permissionVoiceTitle.setText("Озвучивать разрешения");
+        permissionVoiceTitle.setTextSize(15);
+        permissionVoiceTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        permissionVoiceTitle.setTextColor(ThemeManager.color(this, R.color.text));
+        permissionVoiceText.addView(permissionVoiceTitle);
+        TextView permissionVoiceSub = new TextView(this);
+        permissionVoiceSub.setText("Запрос озвучивается, ответ можно сказать голосом");
+        permissionVoiceSub.setTextSize(12);
+        permissionVoiceSub.setTextColor(ThemeManager.color(this, R.color.text_muted));
+        permissionVoiceSub.setPadding(0, dp(2), 0, 0);
+        permissionVoiceText.addView(permissionVoiceSub);
+        permissionVoiceRow.addView(permissionVoiceText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        SwitchMaterial permissionVoiceToggle = new SwitchMaterial(this);
+        permissionVoiceToggle.setChecked(
+                prefs.getBoolean(PermissionManager.PREF_VOICE_PROMPT, false));
+        permissionVoiceToggle.setContentDescription("Озвучивать разрешения");
+        permissionVoiceToggle.setOnCheckedChangeListener((buttonView, checked) -> {
+            prefs.edit().putBoolean(PermissionManager.PREF_VOICE_PROMPT, checked).apply();
+            setStatus(checked ? "Голосовые подтверждения включены"
+                    : "Голосовые подтверждения выключены");
+        });
+        permissionVoiceRow.addView(permissionVoiceToggle);
+        permissionVoiceContent.addView(permissionVoiceRow);
+        permissionVoiceContent.addView(muted("Если выключено, запрос показывается только диалогом или уведомлением с кнопками. По умолчанию выключено."));
+        content.addView(permissionVoiceCard);
         updateInputButtons();
+    }
+
+    private void updateVoicePauseButton() {
+        if (voicePauseButton == null) return;
+        long seconds = SpeechInput.pauseMs(this) / 1000L;
+        voicePauseButton.setText("Пауза перед отправкой: " + seconds + " с");
+    }
+
+    private void showVoicePauseDialog() {
+        final int[] values = {2, 3, 5, 8, 10, 15, 20, 30};
+        long current = SpeechInput.pauseMs(this) / 1000L;
+        String[] labels = new String[values.length];
+        for (int i = 0; i < values.length; i++) {
+            labels[i] = (values[i] == current ? "✓ " : "   ") + values[i] + " секунд";
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Пауза перед отправкой")
+                .setItems(labels, (dialog, which) -> {
+                    prefs.edit().putLong(SpeechInput.PREF_PAUSE_MS,
+                            values[which] * 1000L).apply();
+                    updateVoicePauseButton();
+                    setStatus("Пауза перед отправкой: " + values[which] + " с");
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
     }
 
     private void buildSystemPage(FrameLayout container) {
@@ -1004,7 +1081,10 @@ public class SettingsActivity extends AppCompatActivity {
         roleButton = secondaryButton("Сделать ассистентом по умолчанию");
         roleButton.setOnClickListener(v -> requestAssistantRole());
         roleContent.addView(roleButton);
-        roleContent.addView(muted("Роль ассистента — стандартный механизм Android. Если телефон поддерживает жест или кнопку вызова ассистента, система будет открывать Voice Assistant."));
+        MaterialButton assistantSettings = secondaryButton("Открыть настройки ассистента");
+        assistantSettings.setOnClickListener(v -> openAssistantSettings());
+        roleContent.addView(assistantSettings);
+        roleContent.addView(muted("Роль ассистента — стандартный механизм Android. Если автоматический запрос не срабатывает, Samsung может запрещать его для обычных приложений: выберите Voice Assistant в системных настройках ассистента."));
         roleContent.addView(muted("Always-on wake word для обычного APK недоступен: Android отдаёт системный hotword только привилегированным/системным приложениям. Здесь используются системный жест и кнопка наушников."));
         content.addView(roleCard);
         updateRoleStatus();
@@ -1036,6 +1116,19 @@ public class SettingsActivity extends AppCompatActivity {
         }
     }
 
+    private void openAssistantSettings() {
+        Intent intent = new Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS);
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
+            } catch (Exception ignored) {
+                toast("Не удалось открыть настройки ассистента");
+            }
+        }
+    }
+
     private void requestAssistantRole() {
         RoleManager roleManager = getSystemService(RoleManager.class);
         if (roleManager == null || !roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
@@ -1059,6 +1152,19 @@ public class SettingsActivity extends AppCompatActivity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_ASSISTANT_ROLE) {
             updateRoleStatus();
+            RoleManager roleManager = getSystemService(RoleManager.class);
+            if (roleManager != null
+                    && !roleManager.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                new MaterialAlertDialogBuilder(this)
+                        .setTitle("Система не дала роль автоматически")
+                        .setMessage("Samsung PermissionController отклонил запрос роли "
+                                + "ассистента для обычного приложения. Откройте системные "
+                                + "настройки и выберите Voice Assistant вручную.")
+                        .setPositiveButton("Открыть настройки",
+                                (dialog, which) -> openAssistantSettings())
+                        .setNegativeButton("Закрыть", null)
+                        .show();
+            }
         } else if (requestCode == REQ_FILE_TREE) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 int flags = data.getFlags();
@@ -1180,6 +1286,20 @@ public class SettingsActivity extends AppCompatActivity {
         resetPermissions.setOnClickListener(v -> confirmResetAgentPermissions(resetPermissions));
         content.addView(resetPermissions);
 
+        content.addView(sectionTitle("Правила доступа"));
+        content.addView(muted("Правила проверяются по действию и ресурсу: например files.write и путь, web.search и запрос, device.open и домен. Шаблоны * и ? поддерживаются. Правила применяются сверху вниз, побеждает последнее совпадение. Запрет и разрешение важнее общих настроек инструмента, но destructive-действия всё равно требуют подтверждения."));
+        rulesContainer = new LinearLayout(this);
+        rulesContainer.setOrientation(LinearLayout.VERTICAL);
+        content.addView(rulesContainer);
+        MaterialButton addRule = primaryButton("Добавить правило");
+        addRule.setIconResource(R.drawable.ic_add);
+        addRule.setOnClickListener(v -> showPermissionRuleDialog());
+        content.addView(addRule);
+        resetRulesButton = secondaryButton(
+                "Сбросить правила доступа (" + PermissionRuleStore.count(this) + ")");
+        resetRulesButton.setOnClickListener(v -> confirmResetPermissionRules(resetRulesButton));
+        content.addView(resetRulesButton);
+
         content.addView(sectionTitle("Журнал агента"));
         content.addView(muted("Журнал хранит действия агента и решения по разрешениям. Его можно посмотреть и отправить."));
         MaterialButton audit = secondaryButton("Открыть журнал агента");
@@ -1189,12 +1309,13 @@ public class SettingsActivity extends AppCompatActivity {
 
         refreshToolsList();
         refreshMcpList();
+        refreshPermissionRules();
     }
 
     private void confirmResetAgentPermissions(MaterialButton button) {
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Сбросить разрешения агента?")
-                .setMessage("Сохранённые ответы «Всегда» будут удалены. При следующем действии агент снова спросит подтверждение.")
+                .setMessage("Сохранённые ответы «Всегда» будут удалены. При следующем действии агент снова спросит подтверждение. Правила доступа не изменятся.")
                 .setPositiveButton("Сбросить", (dialog, which) -> {
                     PermissionManager.clearGrants(this);
                     if (button != null) {
@@ -1203,6 +1324,191 @@ public class SettingsActivity extends AppCompatActivity {
                     setStatus("Разрешения агента сброшены");
                 })
                 .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void confirmResetPermissionRules(MaterialButton button) {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Сбросить правила доступа?")
+                .setMessage("Все правила (action, resource, effect) будут удалены. Общие разрешения инструментов останутся.")
+                .setPositiveButton("Сбросить", (dialog, which) -> {
+                    PermissionRuleStore.clear(this);
+                    refreshPermissionRules();
+                    if (button != null) {
+                        button.setText("Сбросить правила доступа (0)");
+                    }
+                    setStatus("Правила доступа сброшены");
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void refreshPermissionRules() {
+        if (rulesContainer == null) return;
+        if (resetRulesButton != null) {
+            resetRulesButton.setText("Сбросить правила доступа ("
+                    + PermissionRuleStore.count(this) + ")");
+        }
+        rulesContainer.removeAllViews();
+        List<PermissionRule> rules = PermissionRuleStore.list(this);
+        if (rules.isEmpty()) {
+            rulesContainer.addView(muted("Правил пока нет. Без правил действуют общие настройки инструментов."));
+            return;
+        }
+        for (int i = 0; i < rules.size(); i++) {
+            final int index = i;
+            PermissionRule rule = rules.get(i);
+            MaterialCardView card = card();
+            LinearLayout content = cardContent(card);
+
+            TextView line = new TextView(this);
+            line.setText(rule.action + "  →  " + rule.resource);
+            line.setTextSize(14);
+            line.setTypeface(Typeface.DEFAULT_BOLD);
+            line.setTextColor(ThemeManager.color(this, R.color.text));
+            content.addView(line);
+
+            TextView effect = new TextView(this);
+            effect.setText(PermissionManager.policyLabel(rule.effect));
+            effect.setTextSize(12);
+            effect.setTextColor(PermissionManager.POLICY_DENY.equals(rule.effect)
+                    ? ThemeManager.color(this, R.color.error)
+                    : ThemeManager.color(this, R.color.text_muted));
+            effect.setPadding(0, dp(2), 0, dp(2));
+            content.addView(effect);
+
+            MaterialButton remove = secondaryButton("Удалить");
+            remove.setOnClickListener(v -> {
+                PermissionRuleStore.remove(this, index);
+                refreshPermissionRules();
+                setStatus("Правило удалено");
+            });
+            content.addView(remove);
+            rulesContainer.addView(card);
+        }
+    }
+
+    private void showPermissionRuleDialog() {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(20), dp(6), dp(20), 0);
+
+        MaterialButton presetButton = secondaryButton("Шаблон: вручную");
+        body.addView(presetButton);
+        body.addView(muted("Шаблон заполняет поля, их можно изменить вручную."));
+
+        TextInputLayout actionField = field("Действие");
+        actionField.setHelperText("Например: files.write, web.search, device.open, mcp");
+        TextInputEditText actionInput = input(actionField, "");
+        actionInput.setSingleLine(true);
+        body.addView(actionField);
+
+        TextInputLayout resourceField = field("Ресурс");
+        resourceField.setHelperText("Например: *, /Documents/*, example.com, mcp_*");
+        TextInputEditText resourceInput = input(resourceField, "");
+        resourceInput.setSingleLine(true);
+        body.addView(resourceField);
+        presetButton.setOnClickListener(v -> showRulePresetDialog(
+                actionInput, resourceInput, presetButton));
+
+        TextView effectLabel = new TextView(this);
+        effectLabel.setText("Эффект");
+        effectLabel.setTextSize(13);
+        effectLabel.setTextColor(ThemeManager.color(this, R.color.text_muted));
+        effectLabel.setPadding(0, dp(16), 0, dp(4));
+        body.addView(effectLabel);
+
+        RadioGroup effects = new RadioGroup(this);
+        effects.setOrientation(RadioGroup.VERTICAL);
+        RadioButton allow = new RadioButton(this);
+        allow.setId(View.generateViewId());
+        allow.setText("Разрешать автоматически");
+        allow.setTextColor(ThemeManager.color(this, R.color.text));
+        RadioButton ask = new RadioButton(this);
+        ask.setId(View.generateViewId());
+        ask.setText("Спрашивать подтверждение");
+        ask.setTextColor(ThemeManager.color(this, R.color.text));
+        RadioButton deny = new RadioButton(this);
+        deny.setId(View.generateViewId());
+        deny.setText("Запрещать");
+        deny.setTextColor(ThemeManager.color(this, R.color.text));
+        effects.addView(allow);
+        effects.addView(ask);
+        effects.addView(deny);
+        effects.check(ask.getId());
+        body.addView(effects);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle("Новое правило доступа")
+                .setView(body)
+                .setPositiveButton("Добавить", null)
+                .setNegativeButton("Отмена", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String action = actionInput.getText() == null
+                            ? "" : actionInput.getText().toString().trim();
+                    if (action.isEmpty()) {
+                        actionField.setError("Укажите действие");
+                        return;
+                    }
+                    String resource = resourceInput.getText() == null
+                            ? "" : resourceInput.getText().toString().trim();
+                    if (resource.isEmpty()) resource = "*";
+                    String effect = effects.getCheckedRadioButtonId() == allow.getId()
+                            ? PermissionManager.POLICY_ALLOW
+                            : effects.getCheckedRadioButtonId() == deny.getId()
+                            ? PermissionManager.POLICY_DENY
+                            : PermissionManager.POLICY_ASK;
+                    PermissionRuleStore.add(this, action, resource, effect);
+                    refreshPermissionRules();
+                    setStatus("Правило добавлено");
+                    dialog.dismiss();
+                }));
+        dialog.show();
+    }
+
+    private void showRulePresetDialog(TextInputEditText actionInput,
+                                       TextInputEditText resourceInput,
+                                       MaterialButton button) {
+        final String[] labels = {
+                "Файлы: чтение",
+                "Файлы: запись",
+                "Файлы: удаление",
+                "Файлы: запись в Documents",
+                "Веб: поиск",
+                "Веб: чтение example.com",
+                "Устройство: уведомления",
+                "Устройство: календарь",
+                "Устройство: напоминания",
+                "MCP: все внешние инструменты",
+                "MCP: все инструменты сервера"
+        };
+        final String[][] values = {
+                {"files.read", "*"},
+                {"files.write", "*"},
+                {"files.delete", "*"},
+                {"files.write", "/Documents/*"},
+                {"web.search", "*"},
+                {"web.fetch", "example.com"},
+                {"device.notify", "*"},
+                {"device.calendar", "*"},
+                {"device.schedule", "*"},
+                {"mcp.*", "mcp:*"},
+                {"mcp.*", "mcp:server/*"}
+        };
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Шаблон правила")
+                .setItems(labels, (dialog, which) -> {
+                    String action = values[which][0];
+                    String resource = values[which][1];
+                    actionInput.setText(action);
+                    resourceInput.setText(resource);
+                    actionInput.setSelection(action.length());
+                    resourceInput.setSelection(resource.length());
+                    button.setText("Шаблон: " + labels[which]);
+                })
+                .setNegativeButton("Закрыть", null)
                 .show();
     }
 
