@@ -3221,7 +3221,14 @@ public class SettingsActivity extends AppCompatActivity {
                         applyModelParamsUi(provider);
                     }
                     List<String> items = new ArrayList<>();
-                    for (ProviderClient.ModelInfo info : infos) items.add(info.id);
+                    for (ProviderClient.ModelInfo info : infos) {
+                        StringBuilder label = new StringBuilder(info.id);
+                        if (info.priceKnown) {
+                            label.append(" · ").append(String.format(Locale.US,
+                                    "$%.2f/$%.2f", info.inputPrice, info.outputPrice));
+                        }
+                        items.add(label.toString());
+                    }
                     items.add("Ввести вручную…");
                     int selected = -1;
                     for (int i = 0; i < infos.size(); i++) {
