@@ -21,6 +21,7 @@ import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.text.method.LinkMovementMethod;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
@@ -2064,9 +2065,14 @@ public class MainActivity extends AppCompatActivity
         column.setGravity(user ? Gravity.END : Gravity.START);
         if (hasText && !attachmentLabelOnly) {
             TextView bubble = new TextView(this);
-            bubble.setText(text);
+            if (user) {
+                bubble.setText(text);
+                bubble.setTextIsSelectable(true);
+            } else {
+                MarkdownRenderer.setMarkdown(bubble, text);
+                bubble.setMovementMethod(LinkMovementMethod.getInstance());
+            }
             bubble.setTextSize(15);
-            bubble.setTextIsSelectable(true);
             bubble.setLineSpacing(dp(2), 1f);
             bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
             bubble.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.82f));
