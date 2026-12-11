@@ -45,12 +45,13 @@ public class AppDatabaseMigrationTest {
         createVersionOneDatabase();
         AppDatabase database = AppDatabase.get(context, databaseName);
         SQLiteDatabase db = database.getWritableDatabase();
-        assertEquals(6, db.getVersion());
+        assertEquals(7, db.getVersion());
         assertTable(db, "grants");
         assertTable(db, "permission_rules");
         assertTable(db, "permission_requests");
         assertTable(db, "question_requests");
         assertTable(db, "tool_calls");
+        assertTable(db, "terminal_runs");
 
         List<ChatStore.Session> sessions = database.loadSessions();
         assertEquals(1, sessions.size());

@@ -20,6 +20,10 @@ public final class ToolRegistry {
     }
 
     public static ToolRegistry from(McpManager mcp) {
+        return from(mcp, null);
+    }
+
+    public static ToolRegistry from(McpManager mcp, TerminalManager terminal) {
         ToolRegistry registry = new ToolRegistry();
         try {
             JSONArray tools = mcp.toolsForEnabled();
@@ -87,7 +91,59 @@ public final class ToolRegistry {
         } catch (Exception ignored) {
             // The internal reader is optional; other tools still work.
         }
+        if (terminal != null && terminal.isEnabled()) {
+            addTerminalTool(registry);
+        }
         return registry;
+    }
+
+    private static void addTerminalTool(ToolRegistry registry) {
+        try {
+            JSONObject properties = new JSONObject();
+            JSONObject command = new JSONObject();
+            command.put("type", "string");
+            command.put("description", "Команда для /system/bin/sh. Пользователь увидит её перед запуском.");
+            properties.put("command", command);
+            JSONObject cwd = new JSONObject();
+            cwd.put("type", "string");
+            cwd.put("description", "Рабочая папка; по умолчанию папка терминала приложения.");
+            properties.put("cwd", cwd);
+            JSONObject timeout = new JSONObject();
+            timeout.put("type", "integer");
+            timeout.put("description", "Таймаут в секундах, от 1 до 600; по умолчанию 120.");
+            properties.put("timeout_sec", timeout);
+            JSONObject description = new JSONObject();
+            description.put("type", "string");
+            description.put("description", "Короткое описание, зачем нужна команда.");
+            properties.put("description", description);
+            JSONObject schema = new JSONObject();
+            schema.put("type", "object");
+            schema.put("properties", properties);
+            schema.put("required", new JSONArray().put("command"));
+            registry.specs.put("terminal_exec", new ToolSpec(
+                    "terminal_exec",
+                    "Терминал (shell)",
+                    "Выполнить одну команду через Shizuku в UID shell (не root). "
+                            + "Команда выполняется в /system/bin/sh, без общего состояния "
+                            + "с ручным терминалом. Используй для диагностики и управления "
+                            + "устройством: dumpsys, settings get/put, pm, am, logcat, "
+                            + "проверка VPN/сети, пакетов и системных настроек. Если нужен "
+                            + "точный статус VPN или настройка, terminal_exec предпочтительнее "
+                            + "device_network_status. Это опасный инструмент: каждая команда "
+                            + "требует подтверждения пользователя. Возвращает exit code, "
+                            + "stdout и stderr. Не используй для интерактивных программ "
+                            + "и не запускай su.",
+                    schema,
+                    "terminal.exec",
+                    PermissionManager.RISK_DESTRUCTIVE,
+                    "terminal",
+                    true,
+                    false,
+                    150_000L,
+                    40_000));
+        } catch (Exception ignored) {
+            // optional tool
+        }
     }
 
     public ToolSpec find(String name) {
@@ -99,17 +155,18 @@ public final class ToolRegistry {
     }
 
     public JSONArray jsonTools() {
-        JSONArray array = new JSONArray();
-        for (ToolSpec spec : specs.values()) {
-            JSONObject tool = spec.toToolJson();
-            if (tool.length() > 0) array.put(tool);
-        }
-        return array;
+        return jsonTools(null, specs());
     }
 
     public JSONArray jsonTools(java.util.Set<String> allowed) {
+        return jsonTools(allowed, specs());
+    }
+
+    public JSONArray jsonTools(java.util.Set<String> allowed,
+                               List<ToolSpec> source) {
         JSONArray array = new JSONArray();
-        for (ToolSpec spec : specs.values()) {
+        if (source == null) return array;
+        for (ToolSpec spec : source) {
             if (allowed != null && !allowed.contains(spec.name)) continue;
             JSONObject tool = spec.toToolJson();
             if (tool.length() > 0) array.put(tool);
@@ -131,6 +188,7 @@ public final class ToolRegistry {
         if ("device_video_analyze".equals(name)
                 || "device_video_frames".equals(name)) return 300_000L;
         if ("artifact_read".equals(name)) return 30_000L;
+        if ("terminal_exec".equals(name)) return 150_000L;
         if (name.startsWith("device_file_")) return 60_000L;
         if (name.startsWith("mcp_")) return 120_000L;
         return 120_000L;

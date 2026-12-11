@@ -30,7 +30,7 @@
 | Главный режим | Remote OpenCode client + Kotlin-ядро | Только локальное ядро | **Локальное ядро — основной режим.** Remote OpenCode — опциональный будущий режим, не фундамент |
 | Язык | Kotlin, coroutines/Flow, Gradle-модули | Java-код, без языка | **Не переписывать приложение на Kotlin.** Новые контракты — на Java; Kotlin допустим только точечно, если даст измеримую пользу |
 | Code Mode | Позже, QuickJS sandbox | Отложить/отклонить | **Не делать в MVP.** Сначала composite tools и параллельные read-only вызовы |
-| Shell | Возможен в app-private/remote | Отклонить | **Не давать модели shell.** Android intents — не shell |
+| Shell | Возможен в app-private/remote | Отклонить | **Не давать модели shell по умолчанию.** Опциональный developer-терминал через Shizuku с UID 2000: ручная консоль отдельно, агентский `terminal_exec` — только с подтверждением, включая голосовой запуск |
 | Remote/LAN модель | LAN qwen, remote harness | Не входит в ядро | **LAN-провайдер можно использовать уже сейчас через base URL.** Remote-агент — отдельный будущий продукт |
 | Модульность | 10 Gradle-модулей | Один модуль | **Package boundaries + интерфейсы сейчас; Gradle-модули только при реальной необходимости** |
 | Event sourcing | Полный event log + проекции | Сессии/runs/checkpoint | **Прагматичный event log для критических событий + проекции; token deltas не пишем в БД каждый токен** |
@@ -468,7 +468,8 @@ public final class ToolSpec {
 - Kotlin-переписывание всего приложения;
 - Gradle-модульный распил;
 - remote OpenCode client;
-- shell, Code Mode, Accessibility;
+- shell в основном runtime, Code Mode, Accessibility (developer-терминал
+  через Shizuku остаётся отдельным opt-in режимом);
 - push-протокол OpenCode;
 - локальную LLM (LiteRT) — только после стабилизации core;
 - полный event sourcing с записью каждого токена.
@@ -645,11 +646,27 @@ public final class ToolSpec {
   Вопросы хранятся в `question_requests`
   (`pending → answered/cancelled/timeout/interrupted`), показываются диалогом
   в приложении и уведомлением с кнопками-вариантами в headless-режиме.
+- Phase 7 / terminal: добавлен opt-in developer-терминал через Shizuku
+  UserService. Пользователь включает его в «Настройки → Разработчик», проходит
+  предупреждение, включает Wireless debugging, pairing и Shizuku, затем даёт
+  отдельное разрешение Shizuku. Ручной `TerminalActivity` использует
+  постоянный `/system/bin/sh` с `cd` и историей; агент получает
+  `terminal_exec` только в профиле `executor`, каждая команда требует
+  подтверждения, в том числе в голосовом запуске. В диалоге можно
+  выбрать «Разрешить в этой сессии»: разрешение хранится только в памяти
+  текущего процесса и не пишется в БД; после перезапуска оно сбрасывается.
+  `terminal_exec` доступен в профиле `executor`, в том числе в голосовом
+  запуске; Chat остаётся без терминала. Приоритет выбирается как `Низкий /
+  Средний / Высокий / Только терминал`; `ToolPolicy` формирует effective
+  toolset и hint, а не промпт. UID обязан быть `2000`; root-режим отклоняется. Рабочая папка — внешние файлы приложения
+  `files/terminal`; SAF URI не подменяется путём shell. Вывод ограничивается,
+  команда отменяется, после остановки Shizuku/смерти процесса не повторяется.
+  SQLite v7 добавляет `terminal_runs` для истории ручных команд.
 - Unit-тесты: `PermissionRuleTest`, `TokenEstimatorTest`,
   `AgentProfileStoreTest` (JUnit 4).
-- Инструментальные тесты: `AppDatabaseMigrationTest` (v1 → v6 и
+- Инструментальные тесты: `AppDatabaseMigrationTest` (v1 → v7 и
   конкурентная запись сообщений) и `SettingsUiTest` (вкладка «Инструменты»,
-  диалог правила, шаблон заполняет action/resource). Все 3 теста проходят.
+  диалог правила, шаблон заполняет action/resource). Все тесты проходят.
   `AgentRuntimeRecreationTest` проверяет event bus при `Activity.recreate()`:
   остаётся один постоянный listener, после закрытия Activity — ноль.
   Все 4 теста проходят. Запуск через `adb shell am instrument` не удаляет
@@ -662,6 +679,57 @@ public final class ToolSpec {
   Прерванные подтверждения/вопросы показываются баннером над чатом с кнопкой
   «Скрыть» (статус меняется на `dismissed`).
 - Подготовка релиза: `docs/release-checklist.md`, `CHANGELOG.md`.
-- Осталось: фактическая release-сборка по отдельному указанию и финальная
-  проверка release APK на тестовом устройстве.
+- Последний опубликованный релиз: `0.3.4`. Изменения developer-терминала
+  входят в него.
+
+## 18. Что остаётся после terminal
+
+Обновлено 2026-12-11.
+
+### P0 — перед выпуском терминала
+
+- Закоммитить изменения и собрать release только по отдельному указанию.
+- Проверить release-сборку с `ShizukuProvider` и зависимостями, а не только
+  debug APK.
+- Добавить автоматические тесты терминала: session-grant, приоритет,
+  таймаут/отмену, недоступный Shizuku, отзыв разрешения, смерть процесса.
+- Обновить `docs/current-setup.md` и `docs/agent.md`: там ещё написано, что
+  произвольного shell нет; теперь есть opt-in developer-терминал.
+- Проверить release APK на тестовом устройстве без установки поверх debug
+  и без потери данных.
+
+### P1 — развитие терминала
+
+- Решить, нужен ли жёсткий приоритет `terminal_exec`: сейчас это soft-priority
+  (сортировка + системный промпт), а не детерминированный router.
+- Вынести session-grant в отдельный store с явным жизненным циклом и очисткой
+  при удалении сессии; сейчас это память процесса и предупреждение в диалоге.
+- Полноценный PTY/xterm для `vim`, `top`, интерактивных программ — отдельный
+  этап, не MVP.
+- Выбор рабочей папки/проекта и корректная работа с SAF-путями; сейчас
+  по умолчанию только внешние файлы приложения.
+- Матрица Android 10–17 и производителей: Shizuku pairing, перезапуск сервера,
+  отзыв разрешения, Samsung/Xiaomi/Pixel, поведение после reboot.
+- Долгие команды и FGS-лимиты Android 15: проверить kill/resume и лимит
+  `dataSync`.
+
+### P2 — старый план, ещё не закрыто
+
+- Параллельные read-only tool calls и composite tools.
+- Remote/LAN-режим OpenCode — отдельный будущий продукт, не ядро.
+- Code Mode/QuickJS, Accessibility, локальная LLM — отложены/не входят в MVP.
+- `SettingsActivity` для списка встроенных tools всё ещё читает `McpManager`,
+  а не единый реестр; это технический долг Phase 0.
+- Room-миграция из плана не делалась: используется `SQLiteOpenHelper`;
+  это осознанное отклонение, а не незавершённый баг.
+
+### Внешний блокер
+
+- Google Drive MCP: OAuth и `tools/list` работают, но `tools/call` требует
+  включить Drive API и Drive MCP API в Google Cloud project.
+
+### Не планируется без отдельного решения
+
+- Переписывание на Kotlin, Gradle-модульный распил, remote-first,
+  полный event sourcing с каждым токеном и push-протокол OpenCode.
 

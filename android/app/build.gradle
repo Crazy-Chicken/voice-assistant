@@ -18,8 +18,8 @@ android {
         applicationId 'com.opencode.voice'
         minSdk 29
         targetSdk 35
-        versionCode 7
-        versionName '0.3.3'
+        versionCode 8
+        versionName '0.3.4'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -45,6 +45,7 @@ android {
 
     buildFeatures {
         buildConfig true
+        aidl true
     }
 
     compileOptions {
@@ -59,6 +60,8 @@ dependencies {
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test:core:1.6.1'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.documentfile:documentfile:1.0.1'
     implementation 'com.google.android.material:material:1.12.0'

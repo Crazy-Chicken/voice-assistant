@@ -209,7 +209,7 @@ public final class AgentRuntime {
         try {
             result = AgentEngine.runAgent(context, provider, messages, sessionId,
                     temperature, maxSteps, run, store, permissionPrompt,
-                    engineListener, CANCEL, resume);
+                    engineListener, CANCEL, resume, voice);
         } catch (Exception e) {
             error = ProviderClient.friendlyError(e, provider == null ? "" : provider.name);
         }

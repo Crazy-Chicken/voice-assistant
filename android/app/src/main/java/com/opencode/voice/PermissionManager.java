@@ -41,6 +41,8 @@ public final class PermissionManager {
 
     private static final ConcurrentHashMap<String, Callback> PENDING =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Boolean> TERMINAL_SESSION_ALLOWED =
+            new ConcurrentHashMap<>();
     private static final long TIMEOUT_MS = 90_000;
     private static final String PREFS = "opencode_voice_permissions";
     private static final String KEY_GRANTS = "grants";
@@ -55,6 +57,11 @@ public final class PermissionManager {
 
     public interface Callback {
         void resolve(boolean allow, boolean remember);
+
+        /** Allow only for the current agent run; never persisted. */
+        default void resolveForSession() {
+            resolve(true, false);
+        }
     }
 
     public static final class Request {
@@ -316,6 +323,10 @@ public final class PermissionManager {
                 return true;
             }
         }
+        if ("terminal_exec".equals(tool) && hasTerminalSessionGrant()) {
+            audit("permission", "Разрешено в этой сессии: " + titleOf(tool));
+            return true;
+        }
         if (prompt == null) {
             audit("error", "Нет UI для подтверждения: " + toolOf(tool));
             return false;
@@ -331,6 +342,7 @@ public final class PermissionManager {
         CountDownLatch latch = new CountDownLatch(1);
         boolean[] allow = {false};
         boolean[] remember = {false};
+        boolean[] session = {false};
         AtomicBoolean resolved = new AtomicBoolean(false);
 
         if (run != null && store != null) {
@@ -338,11 +350,23 @@ public final class PermissionManager {
             store.addEvent(run, "permission", "Запрос: " + request.title);
         }
 
-        prompt.ask(request, (granted, always) -> {
-            if (!resolved.compareAndSet(false, true)) return;
-            allow[0] = granted;
-            remember[0] = always;
-            latch.countDown();
+        prompt.ask(request, new Callback() {
+            @Override
+            public void resolve(boolean granted, boolean always) {
+                if (!resolved.compareAndSet(false, true)) return;
+                allow[0] = granted;
+                remember[0] = always;
+                latch.countDown();
+            }
+
+            @Override
+            public void resolveForSession() {
+                if (!resolved.compareAndSet(false, true)) return;
+                allow[0] = true;
+                remember[0] = false;
+                session[0] = true;
+                latch.countDown();
+            }
         });
 
         boolean answered = false;
@@ -380,6 +404,10 @@ public final class PermissionManager {
             }
             return false;
         }
+        if (session[0] && "terminal_exec".equals(tool)) {
+            grantTerminalForSession();
+            audit("permission", "Разрешено в этой сессии: " + titleOf(tool));
+        }
         if (remember[0] && !request.isDestructive()) {
             PermissionRuleStore.add(context, action, resource, POLICY_ALLOW);
         }
@@ -390,6 +418,29 @@ public final class PermissionManager {
         if (run != null && store != null) {
             store.addEvent(run, type, text);
         }
+    }
+
+    private String sessionKey() {
+        if (run != null && run.sessionId != null && !run.sessionId.isEmpty()) {
+            return run.sessionId;
+        }
+        if (run != null && run.id != null && !run.id.isEmpty()) return "run:" + run.id;
+        return "";
+    }
+
+    private boolean hasTerminalSessionGrant() {
+        String key = sessionKey();
+        return !key.isEmpty() && Boolean.TRUE.equals(TERMINAL_SESSION_ALLOWED.get(key));
+    }
+
+    private void grantTerminalForSession() {
+        String key = sessionKey();
+        if (!key.isEmpty()) TERMINAL_SESSION_ALLOWED.put(key, Boolean.TRUE);
+    }
+
+    /** Called when the developer terminal is disabled or the app resets it. */
+    public static void clearTerminalSessionGrants() {
+        TERMINAL_SESSION_ALLOWED.clear();
     }
 
     private boolean isGranted(String tool) {
@@ -427,8 +478,18 @@ public final class PermissionManager {
             out.append("\nАргументы: ").append(args);
         }
         if (RISK_DESTRUCTIVE.equals(risk)) {
-            out.append("\n\nЭто действие изменяет или удаляет данные. "
-                    + "Приложение сначала создаст резервную копию, но подтверждение обязательно.");
+            if ("terminal_exec".equals(tool)) {
+                out.append("\n\nКоманда выполняется от имени Android shell (UID 2000), "
+                        + "не root. Она может изменить файлы, настройки или состояние "
+                        + "приложений. Рабочая папка не ограничивает доступ. "
+                        + "«Разрешить в этой сессии» отключит подтверждение для всех "
+                        + "последующих terminal_exec команд в этой сессии, включая "
+                        + "destructive-команды. После перезапуска приложения разрешение "
+                        + "сбросится.");
+            } else {
+                out.append("\n\nЭто действие изменяет или удаляет данные. "
+                        + "Приложение сначала создаст резервную копию, но подтверждение обязательно.");
+            }
         } else if (tool != null && tool.startsWith("mcp_")) {
             out.append("\n\nВнешний MCP-инструмент. Разрешайте, только если понимаете, что он делает.");
         } else if ("device_file_send_to_chat".equals(tool)) {

@@ -1751,6 +1751,9 @@ public class MainActivity extends AppCompatActivity
             if (!request.isDestructive()) {
                 builder.setNeutralButton("Всегда для ресурса", (dialog, which) ->
                         resolvePermission(true, true));
+            } else if ("terminal_exec".equals(request.tool)) {
+                builder.setNeutralButton("Разрешить в этой сессии", (dialog, which) ->
+                        resolvePermissionForSession());
             } else if (!fullDiff.isEmpty()) {
                 builder.setNeutralButton("Diff", null);
             }
@@ -1897,6 +1900,22 @@ public class MainActivity extends AppCompatActivity
         if (callback != null) {
             callback.resolve(allow, remember);
             setStatus("Продолжаю...");
+            refreshAgentRunUi(agentRunStore.latestForSession(currentSessionId));
+        }
+    }
+
+    private void resolvePermissionForSession() {
+        cancelApprovalVoice();
+        PermissionManager.Callback callback = permissionCallback;
+        permissionCallback = null;
+        permissionRequestId = "";
+        if (permissionDialog != null) {
+            permissionDialog.dismiss();
+            permissionDialog = null;
+        }
+        if (callback != null) {
+            callback.resolveForSession();
+            setStatus("Разрешено в этой сессии");
             refreshAgentRunUi(agentRunStore.latestForSession(currentSessionId));
         }
     }

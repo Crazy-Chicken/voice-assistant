@@ -20,11 +20,18 @@ public final class ToolGateway {
     private final Context context;
     private final McpManager mcp;
     private final PermissionManager permissions;
+    private final TerminalManager terminal;
 
     public ToolGateway(Context context, McpManager mcp, PermissionManager permissions) {
+        this(context, mcp, permissions, null);
+    }
+
+    public ToolGateway(Context context, McpManager mcp, PermissionManager permissions,
+                       TerminalManager terminal) {
         this.context = context == null ? null : context.getApplicationContext();
         this.mcp = mcp;
         this.permissions = permissions;
+        this.terminal = terminal;
     }
 
     public ToolResult execute(ToolSpec spec, JSONObject args) {
@@ -32,6 +39,12 @@ public final class ToolGateway {
             return ToolResult.error("TOOL_ERROR: инструмент не найден");
         }
         JSONObject arguments = args == null ? new JSONObject() : args;
+        if ("terminal_exec".equals(spec.name) && terminal != null
+                && !terminal.canUse()) {
+            return ToolResult.error("TOOL_ERROR: терминал не готов: "
+                    + terminal.statusText()
+                    + ". Открой Настройки → Разработчик → Терминал.");
+        }
         if (permissions != null) {
             String action = spec.action == null || spec.action.isEmpty()
                     ? ToolCatalog.actionOf(spec.name) : spec.action;
@@ -44,9 +57,22 @@ public final class ToolGateway {
             }
         }
         String output;
-        Future<String> future = EXECUTOR.submit(() -> "artifact_read".equals(spec.name)
-                ? ArtifactStore.read(context, arguments)
-                : mcp.callTool(spec.name, arguments));
+        Future<String> future = EXECUTOR.submit(() -> {
+            if ("terminal_exec".equals(spec.name)) {
+                if (terminal == null) {
+                    return "TOOL_ERROR: терминал недоступен";
+                }
+                int timeoutSec = arguments.optInt("timeout_sec", 120);
+                int timeoutMs = Math.max(1, Math.min(600, timeoutSec)) * 1_000;
+                return terminal.runAgentBlocking(
+                        arguments.optString("command", ""),
+                        arguments.optString("cwd", ""),
+                        timeoutMs);
+            }
+            return "artifact_read".equals(spec.name)
+                    ? ArtifactStore.read(context, arguments)
+                    : mcp.callTool(spec.name, arguments);
+        });
         try {
             output = future.get(spec.timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {

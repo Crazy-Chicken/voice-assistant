@@ -74,6 +74,20 @@
             android:exported="false"
             android:label="Журнал агента" />
 
+        <activity
+            android:name=".TerminalActivity"
+            android:exported="false"
+            android:label="Терминал"
+            android:windowSoftInputMode="adjustResize" />
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <service
             android:name=".OpenCodeVoiceInteractionService"
             android:exported="true"

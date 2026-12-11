@@ -131,6 +131,29 @@
   Google Sign-In и автоматическое обновление access token.
   Windows-сервер для ПК/ТВ/Station — отдельный проект, не входящий в этот
   репозиторий.
+- `TerminalManager`/`ShizukuTerminalBackend`/`TerminalUserService` — opt-in
+  developer-терминал через Shizuku UserService с UID `2000` (не root).
+  Ручной `TerminalActivity` держит постоянный `/system/bin/sh` с `cd` и
+  историей; агентский `terminal_exec` доступен в профиле `executor`, в том
+  числе в голосовом запуске, но каждая команда требует подтверждения. Chat
+  остаётся без терминала, как раньше. Для `terminal_exec` можно один раз
+  выбрать «Разрешить в этой сессии»: это
+  разрешение живёт только в памяти текущего процесса для текущей сессии и не
+  сохраняется в БД; после перезапуска приложения оно сбрасывается.
+  Root-сервер отклоняется. Приоритет терминала выбирается как `Низкий /
+  Средний / Высокий / Только терминал`; `ToolPolicy` формирует effective
+  toolset и hint, а не промпт. Рабочая папка по
+  умолчанию — внешние файлы приложения `files/terminal`; `content://` SAF URI
+  не передаётся shell как путь. Приоритет выбирается в настройках:
+  `Низкий / Средний / Высокий / Только терминал`. `ToolPolicy` формирует
+  effective toolset и hint; `Высокий` скрывает только известные strict-subset
+  device-status tools, `Только терминал` оставляет `terminal_exec` и
+  `artifact_read`. Терминал доступен в Chat, Агенте и голосе; permission prompt
+  общий.
+  Вывод ограничивается, отмена убивает процесс, после остановки Shizuku
+  сессия закрывается.
+- `TerminalPreferences` — локальный флаг режима, принятие предупреждения и
+  путь рабочей папки.
 - `FileTools` — поиск по MediaStore и папкам SAF, чтение текста и `.docx`,
   вложения, создание/перезапись/удаление в SAF, diff, резервные копии и
   восстановление.
@@ -154,12 +177,12 @@
   для инструмента «Действия на телефоне».
 - `ReminderReceiver` — приём отложенного напоминания и локальное уведомление.
 - `LocationProvider` — одноразовое определение координат и обратное геокодирование.
-- `AppDatabase` — SQLite: сессии, сообщения, runs, события, tool calls
+- `AppDatabase` — SQLite v7: сессии, сообщения, runs, события, tool calls
   (`started → ok/error/denied/unknown`), артефакты, checkpoint'ы, grants,
   permission rules, `permission_requests`
   (`pending → allowed/denied/interrupted`) и `question_requests`
-  (`pending → answered/interrupted`); старые `SharedPreferences`
-  импортируются один раз.
+  (`pending → answered/interrupted`), `terminal_runs` для истории ручных
+  команд. Старые `SharedPreferences` импортируются один раз.
 - `ChatStore` — локальные сессии; после миграции читает/пишет `AppDatabase`
   построчно (сессия + сообщение), поэтому несколько экземпляров не
   перезаписывают историю целиком; JSON в `SharedPreferences` остаётся

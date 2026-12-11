@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
 import android.text.Editable;
@@ -52,6 +53,8 @@ import com.google.android.gms.tasks.Task;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import rikka.shizuku.Shizuku;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -74,6 +77,7 @@ public class SettingsActivity extends AppCompatActivity {
     private static final int REQ_FILE_TREE = 402;
     private static final int REQ_FILE_PERMISSIONS = 403;
     private static final int REQ_GOOGLE_SIGN_IN = 404;
+    private static final int REQ_SHIZUKU_PERMISSION = 405;
 
     private TextInputEditText urlInput;
     private TextInputEditText tokenInput;
@@ -128,6 +132,16 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton locationPermissionButton;
     private String pendingToolId = "";
     private String pendingGoogleServerId = "";
+    private TextView terminalStatusText;
+    private MaterialButton terminalCheckButton;
+    private MaterialButton terminalOpenButton;
+    private SwitchMaterial terminalToggle;
+    private MaterialButton terminalPreferenceButton;
+    private boolean terminalToggleUpdating;
+    private final Shizuku.OnRequestPermissionResultListener shizukuPermissionListener =
+            (requestCode, grantResult) -> {
+                if (requestCode == REQ_SHIZUKU_PERMISSION) refreshTerminalUi();
+            };
 
     private TabLayout tabLayout;
     private final List<View> pages = new ArrayList<>();
@@ -166,6 +180,7 @@ public class SettingsActivity extends AppCompatActivity {
         commandStore = new PromptCommandStore(this);
         selectedMcp.clear();
         selectedMcp.addAll(prefs.getStringSet("mcpServers", Collections.emptySet()));
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener);
 
         buildUi();
         tts = new TtsManager(this, new TtsManager.Listener() {
@@ -202,6 +217,7 @@ public class SettingsActivity extends AppCompatActivity {
         updateTtsButtons();
         updateRoleStatus();
         updateLocationPermissionUi();
+        refreshTerminalUi();
     }
 
     private void buildUi() {
@@ -261,6 +277,7 @@ public class SettingsActivity extends AppCompatActivity {
         buildSystemPage(pagesContainer);
         buildStatsPage(pagesContainer);
         buildMcpPage(pagesContainer);
+        buildDeveloperPage(pagesContainer);
         buildThemePage(pagesContainer);
 
         tabLayout.setTabMode(TabLayout.MODE_SCROLLABLE);
@@ -270,6 +287,7 @@ public class SettingsActivity extends AppCompatActivity {
         tabLayout.addTab(tabLayout.newTab().setText("Система"));
         tabLayout.addTab(tabLayout.newTab().setText("Статистика"));
         tabLayout.addTab(tabLayout.newTab().setText("Инструменты"));
+        tabLayout.addTab(tabLayout.newTab().setText("Разработчик"));
         tabLayout.addTab(tabLayout.newTab().setText("Вид"));
         tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
@@ -285,6 +303,7 @@ public class SettingsActivity extends AppCompatActivity {
                     refreshMcpList();
                     refreshPermissionRules();
                 }
+                if (tab.getPosition() == 6) refreshTerminalUi();
             }
 
             @Override
@@ -2133,6 +2152,286 @@ public class SettingsActivity extends AppCompatActivity {
                 .show();
     }
 
+    private void buildDeveloperPage(FrameLayout container) {
+        LinearLayout content = newPage(container);
+
+        content.addView(sectionTitle("Терминал (Shizuku)"));
+        content.addView(muted("Дополнительный режим для разработчиков и опытных пользователей. "
+                + "Он не включён по умолчанию. В профиле «Агент» доступен и в тексте, "
+                + "и в голосе; каждая команда требует подтверждения."));
+
+        MaterialCardView warning = card();
+        LinearLayout warningContent = cardContent(warning);
+        warningContent.addView(cardTitle("Что именно разрешается"));
+        warningContent.addView(muted("Команды выполняются от имени Android shell (UID 2000), "
+                + "а не от обычного приложения и не от root. Shell видит больше, чем песочница "
+                + "приложения: может менять общие файлы, настройки и состояние приложений. "
+                + "Рабочая папка — это только начальный каталог, а не ограничение доступа. "
+                + "Не запускай команды, смысл которых не понимаешь."));
+        content.addView(warning);
+
+        MaterialCardView toggleCard = card();
+        LinearLayout toggleContent = cardContent(toggleCard);
+        terminalToggle = new SwitchMaterial(this);
+        terminalToggle.setText("Включить терминал");
+        terminalToggle.setTextColor(ThemeManager.color(this, R.color.text));
+        terminalToggle.setTextSize(15);
+        terminalToggle.setChecked(TerminalPreferences.isEnabled(this));
+        terminalToggleUpdating = true;
+        terminalToggle.setOnCheckedChangeListener((buttonView, checked) -> {
+            if (terminalToggleUpdating) return;
+            if (checked) {
+                if (TerminalPreferences.hasAcceptedWarning(this)) {
+                    setTerminalEnabled(true);
+                } else {
+                    showTerminalWarning();
+                }
+            } else {
+                setTerminalEnabled(false);
+            }
+        });
+        toggleContent.addView(terminalToggle);
+        toggleContent.addView(muted("После включения приложение попросит отдельное разрешение "
+                + "Shizuku. Его можно отозвать в самом Shizuku в любой момент."));
+        content.addView(toggleCard);
+
+        MaterialCardView preferenceCard = card();
+        LinearLayout preferenceContent = cardContent(preferenceCard);
+        preferenceContent.addView(cardTitle("Приоритет терминала"));
+        terminalPreferenceButton = secondaryButton("");
+        terminalPreferenceButton.setOnClickListener(v -> showTerminalPreferenceDialog());
+        preferenceContent.addView(terminalPreferenceButton);
+        preferenceContent.addView(muted("Низкий — без специального предпочтения. "
+                + "Средний — терминал первый и рекомендация для shell-задач. "
+                + "Высокий — дополнительно скрываются простые device-status tools, "
+                + "которые терминал заменяет. Только терминал — в registry остаются "
+                + "terminal_exec и artifact_read. Высокий и средний не гарантируют "
+                + "выбор модели для произвольной задачи; только терминал делает "
+                + "набор детерминированным."));
+        content.addView(preferenceCard);
+
+        MaterialCardView statusCard = card();
+        LinearLayout statusContent = cardContent(statusCard);
+        statusContent.addView(cardTitle("Состояние"));
+        terminalStatusText = text("Проверяю…");
+        terminalStatusText.setTextSize(13);
+        statusContent.addView(terminalStatusText);
+
+        terminalCheckButton = secondaryButton("Проверить Shizuku");
+        terminalCheckButton.setOnClickListener(v -> {
+            TerminalManager manager = TerminalManager.get(this);
+            if (manager.status() == TerminalManager.Status.NEEDS_PERMISSION) {
+                requestShizukuPermission();
+            } else {
+                refreshTerminalUi();
+            }
+        });
+        statusContent.addView(terminalCheckButton);
+
+        terminalOpenButton = primaryButton("Открыть терминал");
+        terminalOpenButton.setOnClickListener(v -> openTerminal());
+        statusContent.addView(terminalOpenButton);
+
+        MaterialButton instructions = secondaryButton("Инструкция по настройке");
+        instructions.setOnClickListener(v -> showTerminalInstructions());
+        statusContent.addView(instructions);
+
+        MaterialButton developerOptions = secondaryButton("Открыть параметры разработчика");
+        developerOptions.setOnClickListener(v -> openDeveloperOptions());
+        statusContent.addView(developerOptions);
+
+        MaterialButton shizuku = secondaryButton("Открыть Shizuku");
+        shizuku.setOnClickListener(v -> openShizuku());
+        statusContent.addView(shizuku);
+        content.addView(statusCard);
+
+        content.addView(sectionTitle("Рабочая папка"));
+        MaterialCardView workspaceCard = card();
+        LinearLayout workspaceContent = cardContent(workspaceCard);
+        TextView workspace = text(TerminalPreferences.workspacePath(this));
+        workspace.setTextSize(12);
+        workspace.setTypeface(Typeface.MONOSPACE);
+        workspace.setTextIsSelectable(true);
+        workspaceContent.addView(workspace);
+        workspaceContent.addView(muted("Это папка приложения во внешнем хранилище. "
+                + "Shell может в неё писать; при удалении приложения она удаляется. "
+                + "Для переноса файлов используй существующие файловые инструменты или SAF."));
+        content.addView(workspaceCard);
+
+        content.addView(sectionTitle("Как включить"));
+        MaterialCardView setupCard = card();
+        LinearLayout setup = cardContent(setupCard);
+        setup.addView(muted("1. Открой параметры разработчика. Обычно: Настройки → О телефоне "
+                + "→ Номер сборки, нажать 7 раз.\n"
+                + "2. В параметрах разработчика включи «Беспроводная отладка». "
+                + "Одного USB debugging недостаточно.\n"
+                + "3. В Shizuku выбери запуск через Wireless debugging и создай пару по коду. "
+                + "Код вводится в Shizuku, не в Voice Assistant.\n"
+                + "4. Запусти сервер Shizuku и вернись сюда. Нажми «Проверить Shizuku» "
+                + "и разреши Voice Assistant.\n"
+                + "5. После перезагрузки сервер Shizuku может потребоваться запустить снова. "
+                + "Настройки Android и pairing обычно сохраняются, но некоторые прошивки "
+                + "требуют повторить pairing."));
+        content.addView(setupCard);
+
+        content.addView(sectionTitle("Агентский терминал"));
+        content.addView(muted("В профиле «Агент» появляется terminal_exec. "
+                + "Каждая команда требует подтверждения; в диалоге видна команда, папка "
+                + "и UID. Голосовой профиль этого инструмента не получает. "
+                + "Ручной терминал не спрашивает подтверждение на каждую строку: "
+                + "ты сам вводишь команду."));
+    }
+
+    private void refreshTerminalUi() {
+        if (terminalStatusText == null || terminalToggle == null) return;
+        terminalToggleUpdating = true;
+        terminalToggle.setChecked(TerminalPreferences.isEnabled(this));
+        terminalToggleUpdating = false;
+        TerminalManager manager = TerminalManager.get(this);
+        terminalStatusText.setText(manager.statusText());
+        boolean enabled = TerminalPreferences.isEnabled(this);
+        terminalOpenButton.setEnabled(enabled);
+        terminalCheckButton.setText(manager.status() == TerminalManager.Status.NEEDS_PERMISSION
+                ? "Разрешить Shizuku" : "Проверить Shizuku");
+        if (terminalPreferenceButton != null) {
+            terminalPreferenceButton.setText("Приоритет: "
+                    + TerminalPreferences.preference(this).label);
+        }
+    }
+
+    private void showTerminalPreferenceDialog() {
+        ToolPreference current = TerminalPreferences.preference(this);
+        ToolPreference[] values = ToolPreference.values();
+        String[] labels = new String[values.length];
+        int checked = 0;
+        for (int i = 0; i < values.length; i++) {
+            labels[i] = values[i].label;
+            if (values[i] == current) checked = i;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Приоритет терминала")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    TerminalPreferences.setPreference(this, values[which]);
+                    dialog.dismiss();
+                    refreshTerminalUi();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void setTerminalEnabled(boolean enabled) {
+        if (enabled) {
+            TerminalPreferences.acceptWarning(this);
+            TerminalPreferences.setEnabled(this, true);
+        } else {
+            TerminalManager.get(this).setEnabled(false);
+        }
+        terminalToggleUpdating = true;
+        if (terminalToggle != null) terminalToggle.setChecked(enabled);
+        terminalToggleUpdating = false;
+        refreshTerminalUi();
+    }
+
+    private void showTerminalWarning() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Включить доступ к shell?")
+                .setMessage("Терминал будет выполнять команды от имени Android shell "
+                        + "(UID 2000), а не от обычного приложения. Это не root, но shell "
+                        + "может менять общие файлы, настройки и состояние приложений. "
+                        + "Рабочая папка не ограничивает доступ. Включай режим, только если "
+                        + "понимаешь последствия. Разрешение можно отозвать в Shizuku.")
+                .setPositiveButton("Включить", (dialog, which) -> setTerminalEnabled(true))
+                .setNegativeButton("Отмена", (dialog, which) -> {
+                    terminalToggleUpdating = true;
+                    if (terminalToggle != null) terminalToggle.setChecked(false);
+                    terminalToggleUpdating = false;
+                })
+                .show();
+    }
+
+    private void requestShizukuPermission() {
+        try {
+            if (!Shizuku.pingBinder()) {
+                refreshTerminalUi();
+                toast("Shizuku не запущен");
+                return;
+            }
+            if (Shizuku.getUid() != 2000) {
+                refreshTerminalUi();
+                toast("Shizuku должен быть запущен через ADB shell, не root");
+                return;
+            }
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                refreshTerminalUi();
+            } else {
+                Shizuku.requestPermission(REQ_SHIZUKU_PERMISSION);
+            }
+        } catch (Throwable error) {
+            toast("Ошибка Shizuku: " + error.getMessage());
+        }
+    }
+
+    private void openTerminal() {
+        if (!TerminalPreferences.isEnabled(this)) {
+            showTerminalWarning();
+            return;
+        }
+        TerminalManager manager = TerminalManager.get(this);
+        if (manager.status() == TerminalManager.Status.NEEDS_PERMISSION) {
+            requestShizukuPermission();
+            return;
+        }
+        if (!manager.canUse()) {
+            toast(manager.statusText());
+            return;
+        }
+        startActivity(new Intent(this, TerminalActivity.class));
+    }
+
+    private void openDeveloperOptions() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+        } catch (Exception error) {
+            toast("Не удалось открыть параметры разработчика");
+        }
+    }
+
+    private void openShizuku() {
+        try {
+            Intent launch = getPackageManager()
+                    .getLaunchIntentForPackage("moe.shizuku.privileged.api");
+            if (launch != null) {
+                startActivity(launch);
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://shizuku.rikka.app/download/")));
+        } catch (Exception error) {
+            toast("Не удалось открыть страницу Shizuku");
+        }
+    }
+
+    private void showTerminalInstructions() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Настройка Shizuku")
+                .setMessage("1. Параметры разработчика: Настройки → О телефоне → Номер сборки "
+                        + "(7 нажатий).\n\n"
+                        + "2. Параметры разработчика → Беспроводная отладка → включить.\n\n"
+                        + "3. Открой Shizuku → запуск через Wireless debugging → "
+                        + "«Создать пару с помощью кода».\n\n"
+                        + "4. В системном экране pairing появится IP, порт и код. "
+                        + "Введи код в Shizuku. Не отправляй код в чат.\n\n"
+                        + "5. Запусти Shizuku. В Voice Assistant нажми «Проверить Shizuku» "
+                        + "и разреши доступ.\n\n"
+                        + "После перезагрузки запусти Shizuku снова. На некоторых прошивках "
+                        + "wireless debugging и pairing приходится включать заново.")
+                .setPositiveButton("Понятно", null)
+                .show();
+    }
+
     private void buildThemePage(FrameLayout container) {
         LinearLayout content = newPage(container);
         content.addView(sectionTitle("Тема приложения"));
@@ -3613,6 +3912,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);
         executor.shutdownNow();
         if (testVoiceWave != null) {
             testVoiceWave.setActive(false);

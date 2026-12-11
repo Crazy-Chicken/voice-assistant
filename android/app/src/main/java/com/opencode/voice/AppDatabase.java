@@ -21,7 +21,7 @@ import java.util.Set;
  */
 public final class AppDatabase extends SQLiteOpenHelper {
     private static final String DB = "opencode_voice.db";
-    private static final int VERSION = 6;
+    private static final int VERSION = 7;
     private static final java.util.Map<String, AppDatabase> INSTANCES =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -81,6 +81,7 @@ public final class AppDatabase extends SQLiteOpenHelper {
                 + "run_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)");
         createPermissionTables(db);
         createToolCallTable(db);
+        createTerminalTable(db);
     }
 
     private static void createPermissionTables(SQLiteDatabase db) {
@@ -110,6 +111,16 @@ public final class AppDatabase extends SQLiteOpenHelper {
                 + " ON tool_calls(run_id, id)");
     }
 
+    private static void createTerminalTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS terminal_runs ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "command TEXT NOT NULL, cwd TEXT, backend TEXT, status TEXT,"
+                + "exit_code INTEGER, started_at INTEGER, finished_at INTEGER,"
+                + "output_preview TEXT)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_terminal_runs_started"
+                + " ON terminal_runs(started_at)");
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         // Migrations are additive: never drop user history.
@@ -130,6 +141,7 @@ public final class AppDatabase extends SQLiteOpenHelper {
         }
         if (oldVersion < 5) createPermissionTables(db);
         if (oldVersion < 6) createPermissionTables(db);
+        if (oldVersion < 7) createTerminalTable(db);
     }
 
     public boolean isMigrated(String key) {
@@ -942,6 +954,71 @@ public final class AppDatabase extends SQLiteOpenHelper {
         try {
             getWritableDatabase().update("tool_calls", values, "status=?",
                     new String[]{"started"});
+        } catch (Exception ignored) {
+            // best effort
+        }
+    }
+
+    public long beginTerminalRun(String command, String cwd) {
+        ContentValues values = new ContentValues();
+        values.put("command", clip(command, 4_000));
+        values.put("cwd", cwd == null ? "" : cwd);
+        values.put("backend", "shizuku");
+        values.put("status", "started");
+        values.put("exit_code", 0);
+        values.put("started_at", System.currentTimeMillis());
+        values.put("finished_at", 0);
+        values.put("output_preview", "");
+        try {
+            return getWritableDatabase().insert("terminal_runs", null, values);
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    public void finishTerminalRun(long id, int exitCode, String status, String cwd) {
+        if (id <= 0) return;
+        ContentValues values = new ContentValues();
+        values.put("status", status == null ? "unknown" : status);
+        values.put("exit_code", exitCode);
+        values.put("cwd", cwd == null ? "" : cwd);
+        values.put("finished_at", System.currentTimeMillis());
+        try {
+            getWritableDatabase().update("terminal_runs", values, "id=?",
+                    new String[]{String.valueOf(id)});
+        } catch (Exception ignored) {
+            // best effort
+        }
+    }
+
+    public List<TerminalRun> loadTerminalRuns(int limit) {
+        List<TerminalRun> runs = new ArrayList<>();
+        int count = Math.max(1, Math.min(100, limit));
+        try (Cursor cursor = getReadableDatabase().rawQuery(
+                "SELECT command, cwd, backend, status, exit_code, started_at,"
+                        + " finished_at, output_preview FROM terminal_runs"
+                        + " ORDER BY id DESC LIMIT " + count, null)) {
+            while (cursor.moveToNext()) {
+                TerminalRun run = new TerminalRun();
+                run.command = read(cursor, "command");
+                run.cwd = read(cursor, "cwd");
+                run.backend = read(cursor, "backend");
+                run.status = read(cursor, "status");
+                run.exitCode = readInt(cursor, "exit_code");
+                run.startedAt = readLong(cursor, "started_at");
+                run.finishedAt = readLong(cursor, "finished_at");
+                run.outputPreview = read(cursor, "output_preview");
+                runs.add(run);
+            }
+        } catch (Exception ignored) {
+            // damaged table: no terminal history
+        }
+        return runs;
+    }
+
+    public void clearTerminalRuns() {
+        try {
+            getWritableDatabase().delete("terminal_runs", null, null);
         } catch (Exception ignored) {
             // best effort
         }

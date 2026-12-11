@@ -76,7 +76,7 @@ public final class AgentEngine {
                                             float temperature, int maxSteps,
                                             Listener listener) throws Exception {
         return runInternal(context, provider, messages, sessionId, temperature,
-                maxSteps, null, null, null, listener, new AtomicBoolean(false), false);
+                maxSteps, null, null, null, listener, new AtomicBoolean(false), false, false);
     }
 
     public static ProviderClient.Result runAgent(Context context,
@@ -89,7 +89,7 @@ public final class AgentEngine {
                                                  Listener listener,
                                                  AtomicBoolean cancelled) throws Exception {
         return runAgent(context, provider, messages, sessionId, temperature, maxSteps,
-                run, store, permissionPrompt, listener, cancelled, false);
+                run, store, permissionPrompt, listener, cancelled, false, false);
     }
 
     public static ProviderClient.Result runAgent(Context context,
@@ -102,9 +102,24 @@ public final class AgentEngine {
                                                  Listener listener,
                                                  AtomicBoolean cancelled,
                                                  boolean resume) throws Exception {
+        return runAgent(context, provider, messages, sessionId, temperature, maxSteps,
+                run, store, permissionPrompt, listener, cancelled, resume, false);
+    }
+
+    public static ProviderClient.Result runAgent(Context context,
+                                                 ProviderStore.Provider provider,
+                                                 JSONArray messages, String sessionId,
+                                                 float temperature, int maxSteps,
+                                                 AgentRunStore.Run run,
+                                                 AgentRunStore store,
+                                                 PermissionManager.Prompt permissionPrompt,
+                                                 Listener listener,
+                                                 AtomicBoolean cancelled,
+                                                 boolean resume,
+                                                 boolean voice) throws Exception {
         try {
             return runInternal(context, provider, messages, sessionId, temperature,
-                    maxSteps, run, store, permissionPrompt, listener, cancelled, resume);
+                    maxSteps, run, store, permissionPrompt, listener, cancelled, resume, voice);
         } catch (Exception e) {
             if (run != null && store != null) {
                 run.status = AgentRunStore.STATUS_FAILED;
@@ -127,21 +142,32 @@ public final class AgentEngine {
                                                      PermissionManager.Prompt permissionPrompt,
                                                      Listener listener,
                                                      AtomicBoolean cancelled,
-                                                     boolean resume) throws Exception {
+                                                     boolean resume,
+                                                     boolean voice) throws Exception {
         McpManager mcp = new McpManager(context);
         if (listener != null) listener.onStatus("Готовлю инструменты...");
-        ToolRegistry registry = ToolRegistry.from(mcp);
+        TerminalManager terminal = TerminalManager.get(context);
         boolean agent = agentRun != null && store != null;
         AgentProfile profile = AgentProfileStore.get(context,
                 agent ? agentRun.agentId : AgentProfileStore.ASSISTANT);
-        JSONArray tools = profile.allowedTools == null
-                ? registry.jsonTools() : registry.jsonTools(profile.allowedTools);
+        boolean terminalProfile = agent
+                && AgentProfileStore.EXECUTOR.equals(profile.id)
+                && terminal != null && terminal.isEnabled();
+        ToolRegistry registry = terminalProfile
+                ? ToolRegistry.from(mcp, terminal)
+                : ToolRegistry.from(mcp);
+        ToolPolicy.Result policy = terminalProfile
+                ? ToolPolicy.resolve(registry, TerminalPreferences.preference(context),
+                terminal != null && terminal.canUse())
+                : ToolPolicy.resolve(registry, ToolPreference.LOW, false);
+        JSONArray tools = registry.jsonTools(profile.allowedTools, policy.tools);
         if (agent) {
             if (cancelled == null) cancelled = new AtomicBoolean(false);
             addAgentTools(tools, profile);
             if (!resume) {
                 appendAgentInstructions(messages, "plan".equals(agentRun.mode),
-                        agentRun.goal, profile == null ? "" : profile.systemPrompt);
+                        agentRun.goal, profile == null ? "" : profile.systemPrompt,
+                        policy.hint);
             }
             agentRun.status = resume ? AgentRunStore.STATUS_RUNNING
                     : AgentRunStore.STATUS_PLANNING;
@@ -163,7 +189,7 @@ public final class AgentEngine {
                 ? new PermissionManager(context, permissionPrompt,
                 agentRun, store, cancelled)
                 : new PermissionManager(context, null, null, null, cancelled);
-        ToolGateway gateway = new ToolGateway(context, mcp, permissions);
+        ToolGateway gateway = new ToolGateway(context, mcp, permissions, terminal);
         String lastText = "";
 
         if (agent && resume) {
@@ -637,7 +663,8 @@ public final class AgentEngine {
     }
 
     private static void appendAgentInstructions(JSONArray messages, boolean planMode,
-                                                String goal, String profilePrompt) {
+                                                String goal, String profilePrompt,
+                                                String policyHint) {
         if (messages == null || messages.length() == 0) return;
         JSONObject first = messages.optJSONObject(0);
         if (first == null || !"system".equals(first.optString("role", ""))) return;
@@ -658,7 +685,9 @@ public final class AgentEngine {
                     + "Не копируй план или действия из предыдущих сообщений.";
             String profileText = profilePrompt == null || profilePrompt.trim().isEmpty()
                     ? "" : "\n\n[ПРОФИЛЬ]\n" + profilePrompt.trim();
+            String toolPolicyText = policyHint == null ? "" : policyHint;
             first.put("content", base + profileText + "\n\n[РЕЖИМ АГЕНТА]\n" + mode + task
+                    + toolPolicyText
                     + "\n\nДля сложной задачи можешь сначала вызвать agent_update_plan "
                     + "с коротким планом из 2–7 шагов; для простой задачи план не обязателен. "
                     + "Затем выполняй шаги инструментами, проверяй результаты "
