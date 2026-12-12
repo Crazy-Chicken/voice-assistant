@@ -37,13 +37,13 @@ public final class AgentProfileStore {
                                 + "не отправляй вложения и не управляй музыкой. Составь план "
                                 + "и выполни read-only исследование; не притворяйся, что "
                                 + "что-то изменил.",
-                        "", 8, planTools(), true);
+                        "", planTools(), true);
             case ASSISTANT:
                 return new AgentProfile(ASSISTANT, "Ассистент", "primary",
                         "Быстрый голосовой и текстовый помощник",
                         "Ты голосовой ассистент. Отвечай коротко и по делу. "
                                 + "Не выполняй destructive-действия без явного подтверждения.",
-                        "", 8, safeTools(), true);
+                        "", safeTools(), true);
             case EXPLORE:
                 return new AgentProfile(EXPLORE, "Explore", "subagent",
                         "Поиск и чтение без изменений",
@@ -54,19 +54,19 @@ public final class AgentProfileStore {
                                 + "перемещай файлы, не управляй музыкой, не отправляй "
                                 + "вложения и не задавай вопросов пользователю. Верни "
                                 + "краткий фактический итог с путями URI и ссылками.",
-                        "", 8, readOnlyTools(), true);
+                        "", readOnlyTools(), true);
             case RESEARCHER:
                 return new AgentProfile(RESEARCHER, "Researcher", "subagent",
                         "Веб-поиск, чтение и сводка",
                         "Ты исследователь. Ищи и читай источники, проверяй факты и "
                                 + "возвращай краткий итог со ссылками. Не изменяй файлы.",
-                        "", 10, readOnlyTools(), true);
+                        "", readOnlyTools(), true);
             case REVIEWER:
                 return new AgentProfile(REVIEWER, "Reviewer", "subagent",
                         "Проверка результата без изменений",
                         "Ты ревьюер. Проверь результат и перечисли конкретные проблемы "
                                 + "по важности. Ничего не изменяй.",
-                        "", 6, readOnlyTools(), true);
+                        "", readOnlyTools(), true);
             case WRITER:
                 return new AgentProfile(WRITER, "Writer", "subagent",
                         "Создание и перезапись текстовых файлов",
@@ -79,7 +79,7 @@ public final class AgentProfileStore {
                                 + "требует подтверждения. Если задача просит создать или "
                                 + "изменить файл, обязательно вызови device_file_create или "
                                 + "device_file_write. Верни имя файла и URI.",
-                        "", 8, writerTools(), false);
+                        "", writerTools(), false);
             case EXECUTOR:
             default:
                 return new AgentProfile(EXECUTOR, "Агент", "primary",
@@ -88,7 +88,7 @@ public final class AgentProfileStore {
                                 + "обновлять план; для простых план не обязателен. "
                                 + "Не выдумывай данные, проверяй результаты инструментов и "
                                 + "не выполняй лишних dangerous-действий.",
-                        "", 16, null, true);
+                        "", null, true);
         }
     }
 

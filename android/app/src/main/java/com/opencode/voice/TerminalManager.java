@@ -16,8 +16,8 @@ import rikka.shizuku.Shizuku;
 
 /**
  * One shared terminal facade for the manual console and the agent tool.
- * The manual console keeps a persistent shell; the agent only gets one-shot
- * commands. Shizuku must be started with UID 2000; root is deliberately denied.
+ * The manual console keeps a persistent shell; the agent gets one-shot shell
+ * scripts via `sh -c`. Shizuku must be started with UID 2000; root is denied.
  */
 public final class TerminalManager {
     public enum Status {
@@ -59,6 +59,7 @@ public final class TerminalManager {
     private volatile boolean manualActive;
     private volatile boolean manualCommandRunning;
     private volatile boolean agentRunning;
+    private volatile boolean agentShellActive;
     private volatile long manualRunId;
 
     private TerminalManager(Context context) {
@@ -85,6 +86,7 @@ public final class TerminalManager {
             public void onDisconnected() {
                 manualActive = false;
                 manualCommandRunning = false;
+                agentShellActive = false;
                 Listener listener = manualListener;
                 if (listener != null) listener.onDisconnected();
             }
@@ -117,6 +119,7 @@ public final class TerminalManager {
         if (!enabled) {
             PermissionManager.clearTerminalSessionGrants();
             closeManual();
+            closeAgentShell();
         }
     }
 
@@ -179,6 +182,10 @@ public final class TerminalManager {
         Status state = status();
         if (state != Status.READY) {
             listener.onError(statusText());
+            return;
+        }
+        if (agentShellActive || agentRunning) {
+            listener.onError("Агент использует терминал. Дождись завершения run.");
             return;
         }
         manualListener = listener;
@@ -267,29 +274,52 @@ public final class TerminalManager {
             }
             agentRunning = true;
             try {
-                if (!backend.bind()) {
-                    return "TOOL_ERROR: не удалось подключиться к Shizuku UserService";
-                }
                 int timeout = clampTimeout(timeoutMs);
                 String target = cwd == null || cwd.trim().isEmpty()
                         ? workspacePath() : cwd.trim();
+                if (!agentShellActive) {
+                    if (!backend.bind()) {
+                        return "TOOL_ERROR: не удалось подключиться к Shizuku UserService";
+                    }
+                    backend.startAgentSession(target, new CommandCollector());
+                    agentShellActive = true;
+                }
                 CommandCollector collector = new CommandCollector();
-                backend.runOnce(command, target, timeout, AGENT_MAX_BYTES, collector);
+                backend.executeAgent(command, timeout, AGENT_MAX_BYTES, collector);
                 boolean completed = collector.await(timeout + 12_000L);
                 if (!completed) {
-                    backend.cancel();
+                    backend.cancelAgent();
+                    closeAgentShellLocked();
                     return "TOOL_ERROR: команда не завершилась за "
                             + (timeout / 1000) + " с";
                 }
-                return collector.render();
+                String rendered = collector.render();
+                if (rendered.startsWith("TOOL_ERROR")) {
+                    closeAgentShellLocked();
+                }
+                return rendered;
             } catch (Throwable error) {
                 return "TOOL_ERROR: " + (error.getMessage() == null
                         ? error.toString() : error.getMessage());
             } finally {
-                backend.unbind();
                 agentRunning = false;
             }
         }
+    }
+
+    /** Closes the per-run agent shell; safe to call for Chat/no-op runs. */
+    public void closeAgentShell() {
+        synchronized (agentLock) {
+            closeAgentShellLocked();
+        }
+    }
+
+    private void closeAgentShellLocked() {
+        if (!agentShellActive) return;
+        if (agentRunning) backend.cancelAgent();
+        backend.closeAgentSession();
+        agentShellActive = false;
+        backend.unbind();
     }
 
     private ShizukuTerminalBackend.Listener backendListener() {
@@ -314,6 +344,7 @@ public final class TerminalManager {
             public void onDisconnected() {
                 manualActive = false;
                 manualCommandRunning = false;
+                agentShellActive = false;
                 Listener listener = manualListener;
                 if (listener != null) listener.onDisconnected();
             }

@@ -6,6 +6,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Matrix;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -39,6 +45,9 @@ import java.util.UUID;
 public final class FileTools {
     public static final long MAX_SEND_BYTES = 200L * 1024L * 1024L;
     public static final long MAX_INLINE_READ_BYTES = 256L * 1024L;
+    private static final int MAX_VISION_EDGE = 1568;
+    private static final long MAX_VISION_BYTES = 1_500_000L;
+    private static final int[] VISION_JPEG_QUALITY = {88, 80, 70, 60};
     private static final String PREFS = "opencode_voice_files";
     private static final String KEY_ROOTS = "roots";
 
@@ -684,31 +693,183 @@ public final class FileTools {
     }
 
     public static VisionAttachment readImage(Context context, String uriString) throws Exception {
+        return readImage(context, uriString, false);
+    }
+
+    public static VisionAttachment readImage(Context context, String uriString,
+                                             boolean resize) throws Exception {
         uriString = normalizeMediaUri(uriString);
         Uri uri = Uri.parse(uriString);
+        String name = displayName(context, uri);
         String mime = context.getContentResolver().getType(uri);
+        if (mime == null || mime.isEmpty()) mime = imageMimeFromName(name);
         if (mime == null || !mime.toLowerCase(Locale.ROOT).startsWith("image/")) {
             throw new Exception("файл не является изображением");
         }
-        long size = sizeOf(context, uri);
-        if (size > 12L * 1024L * 1024L) {
-            throw new Exception("изображение больше 12 МБ");
+        long originalSize = sizeOf(context, uri);
+        if (originalSize <= 0 && "file".equalsIgnoreCase(uri.getScheme())) {
+            try {
+                File file = new File(uri.getPath() == null ? "" : uri.getPath());
+                originalSize = file.length();
+            } catch (Exception ignored) {
+                // keep zero
+            }
         }
+        if (originalSize > 40L * 1024L * 1024L) {
+            throw new Exception("изображение больше 40 МБ");
+        }
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
         try (InputStream is = context.getContentResolver().openInputStream(uri)) {
             if (is == null) throw new Exception("нет доступа к изображению");
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[16 * 1024];
-            int read;
-            long total = 0;
-            while ((read = is.read(buffer)) > 0) {
-                total += read;
-                if (total > 12L * 1024L * 1024L) {
-                    throw new Exception("изображение больше 12 МБ");
-                }
-                out.write(buffer, 0, read);
-            }
-            return new VisionAttachment(displayName(context, uri), mime, out.toByteArray());
+            BitmapFactory.decodeStream(is, null, bounds);
         }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw new Exception("формат изображения не поддерживается: " + name);
+        }
+        if (!resize) {
+            byte[] original = readBytes(context, uri, 40L * 1024L * 1024L);
+            return new VisionAttachment(name, mime, original, "",
+                    bounds.outWidth, bounds.outHeight, originalSize, false);
+        }
+
+        int sample = 1;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2)
+                >= MAX_VISION_EDGE) {
+            sample *= 2;
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap decoded;
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+            if (is == null) throw new Exception("нет доступа к изображению");
+            decoded = BitmapFactory.decodeStream(is, null, options);
+        }
+        if (decoded == null) {
+            throw new Exception("не удалось декодировать изображение: " + name);
+        }
+
+        int orientation = readOrientation(context, uri);
+        Bitmap oriented = applyOrientation(decoded, orientation);
+        if (oriented != decoded) decoded.recycle();
+
+        Bitmap scaled = scaleToVisionLimit(oriented);
+        if (scaled != oriented) oriented.recycle();
+
+        byte[] compressed = compressForVision(scaled);
+        int width = scaled.getWidth();
+        int height = scaled.getHeight();
+        scaled.recycle();
+        if (compressed == null || compressed.length == 0) {
+            throw new Exception("не удалось сжать изображение: " + name);
+        }
+        boolean resized = compressed.length < originalSize
+                || width != bounds.outWidth || height != bounds.outHeight;
+        return new VisionAttachment(name, "image/jpeg", compressed, "",
+                width, height, originalSize, resized);
+    }
+
+    private static String imageMimeFromName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".bmp")) return "image/bmp";
+        if (lower.endsWith(".heic") || lower.endsWith(".heif")) return "image/heic";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        return "";
+    }
+
+    private static int readOrientation(Context context, Uri uri) {
+        try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+            if (is == null) return ExifInterface.ORIENTATION_NORMAL;
+            ExifInterface exif = new ExifInterface(is);
+            return exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL);
+        } catch (Exception ignored) {
+            return ExifInterface.ORIENTATION_NORMAL;
+        }
+    }
+
+    private static Bitmap applyOrientation(Bitmap bitmap, int orientation) {
+        Matrix matrix = new Matrix();
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_ROTATE_90:
+                matrix.postRotate(90);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_180:
+                matrix.postRotate(180);
+                break;
+            case ExifInterface.ORIENTATION_ROTATE_270:
+                matrix.postRotate(270);
+                break;
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                matrix.postScale(-1f, 1f);
+                break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                matrix.postScale(1f, -1f);
+                break;
+            case ExifInterface.ORIENTATION_TRANSPOSE:
+                matrix.postRotate(90);
+                matrix.postScale(-1f, 1f);
+                break;
+            case ExifInterface.ORIENTATION_TRANSVERSE:
+                matrix.postRotate(270);
+                matrix.postScale(-1f, 1f);
+                break;
+            default:
+                return bitmap;
+        }
+        try {
+            Bitmap transformed = Bitmap.createBitmap(bitmap, 0, 0,
+                    bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+            return transformed == null ? bitmap : transformed;
+        } catch (Exception ignored) {
+            return bitmap;
+        }
+    }
+
+    private static Bitmap scaleToVisionLimit(Bitmap bitmap) {
+        int max = Math.max(bitmap.getWidth(), bitmap.getHeight());
+        if (max <= MAX_VISION_EDGE) return bitmap;
+        float scale = MAX_VISION_EDGE / (float) max;
+        int width = Math.max(1, Math.round(bitmap.getWidth() * scale));
+        int height = Math.max(1, Math.round(bitmap.getHeight() * scale));
+        return Bitmap.createScaledBitmap(bitmap, width, height, true);
+    }
+
+    private static byte[] compressForVision(Bitmap bitmap) {
+        Bitmap current = bitmap;
+        int width = current.getWidth();
+        int height = current.getHeight();
+        for (int pass = 0; pass < 3; pass++) {
+            Bitmap output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(output);
+            canvas.drawColor(Color.WHITE);
+            canvas.drawBitmap(current, 0, 0, null);
+            for (int quality : VISION_JPEG_QUALITY) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                output.compress(Bitmap.CompressFormat.JPEG, quality, out);
+                byte[] bytes = out.toByteArray();
+                if (bytes.length > 0 && bytes.length <= MAX_VISION_BYTES) {
+                    output.recycle();
+                    if (current != bitmap) current.recycle();
+                    return bytes;
+                }
+            }
+            output.recycle();
+            width = Math.max(1, Math.round(width * 0.75f));
+            height = Math.max(1, Math.round(height * 0.75f));
+            Bitmap smaller = Bitmap.createScaledBitmap(current, width, height, true);
+            if (current != bitmap) current.recycle();
+            current = smaller;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        current.compress(Bitmap.CompressFormat.JPEG, 50, out);
+        if (current != bitmap) current.recycle();
+        return out.toByteArray();
     }
 
     public static ChatAttachment sendToChat(Context context, String uriString) throws Exception {

@@ -197,7 +197,7 @@ prompt
   → for each tool call: registry → permission → execute
   → append tool results
   → if no tool calls: final answer
-  → if step limit: final summary
+  → if loop guard / budget exhausted: stop with explicit reason
   → if cancelled: cancelled
   → persist checkpoint after every boundary
 ```
@@ -218,12 +218,22 @@ prompt
 
 ### 4.3 Бюджеты
 
-- `maxSteps` профиля;
-- `maxTokens` (input + output);
-- `maxWallClock`;
-- `maxCost` (по ценам models.dev);
-- для голоса — короткий wall-clock и streaming TTS;
-- при исчерпании — финальный текстовый шаг «подведи итог», без tool calls.
+- у основного агента нет жёсткого `maxSteps`: длинная задача не обрывается
+  на середине из-за произвольного числа шагов;
+- вместо него `LoopGuard`: скользящее окно повторяющихся вызовов
+  останавливает run; для idempotent tools допуск больше;
+- `maxTokens` (input + output), `maxWallClock` и `maxCost` — страховка от
+  бесконечного цикла с разными аргументами;
+- перед каждым запросом `AgentContextBudget` проверяет контекст модели:
+  сохраняет system/план/цель и последние tool-пары, старые результаты
+  сокращает, изображения при нехватке места убирает; пары
+  `assistant.tool_calls` + `tool` не рвутся;
+- Chat сохраняет короткий лимит шагов; subagents — отдельный настраиваемый
+  лимит токенов/времени/стоимости и такая же защита от повторов;
+- все значения меняются в «Настройки → Лимиты» и применяются к новым запускам;
+- при исчерпании — один финальный текстовый шаг без tools: модель
+  формулирует итог и что осталось, после чего run помечается failed;
+- для голоса — короткий wall-clock и streaming TTS.
 
 ### 4.4 Отмена
 
@@ -663,14 +673,44 @@ public final class ToolSpec {
   команда отменяется, после остановки Shizuku/смерти процесса не повторяется.
   SQLite v7 добавляет `terminal_runs` для истории ручных команд.
 - Unit-тесты: `PermissionRuleTest`, `TokenEstimatorTest`,
-  `AgentProfileStoreTest` (JUnit 4).
+  `AgentProfileStoreTest`, `LoopGuardTest`, `AgentContextBudgetTest`,
+  `RunLimitsTest`, `RunBudgetTest` (JUnit 4).
+- Agent loop (2026-12-12): у основного агента убран жёсткий `maxSteps`;
+  длинная задача больше не обрывается на 16-м шаге. `LoopGuard` использует
+  скользящее окно и больший допуск для idempotent tools. Все лимиты
+  настраиваются в «Настройки → Лимиты»: агент (токены/время/стоимость/повторы),
+  Chat (шаги/токены/время) и subagents (токены/время/стоимость/повторы).
+  На старте run создаётся `RunBudget` и пишется в события; deadline передаётся
+  в `ToolGateway`, поэтому tool не может игнорировать остаток времени.
+  Перед каждым запросом `AgentContextBudget` удерживает контекст в окне модели,
+  сохраняет план и tool-пары; порог сжатия и свежий хвост настраиваются в
+  «Настройки → Лимиты → Контекст». Полные сокращённые tool results сохраняются
+  в artifacts, а deterministic summary при переполнении дополнительно сжимается
+  через отдельную compaction-роль (в «Модель → Модель compaction»), с fallback
+  на активного провайдера. При исчерпании бюджета модель получает один
+  финальный текстовый шаг для итога.
+- Terminal (2026-12-12): `terminal_exec` внутри agent run использует отдельный
+  persistent shell, а не one-shot `sh -c`: cwd/env сохраняются между командами
+  одного run, shell закрывается в `AgentRuntime`; AIDL
+  `startAgentSession/executeAgent/cancelAgent/closeAgentSession`. Ручной
+  терминал остаётся отдельным и не делит состояние с агентом.
+- Ограничения текущего этапа: compaction внутри agent loop синхронная (может
+  добавлять задержку на пороге), а не фоновая; точного tokenizer и 10–15%
+  headroom нет; один agent shell на процесс (runs сериализованы), без idle-TTL
+  и one-shot fallback. Полные tool results при сокращении сохраняются в
+  artifacts и получают `artifact_read` id.
 - Инструментальные тесты: `AppDatabaseMigrationTest` (v1 → v7 и
-  конкурентная запись сообщений) и `SettingsUiTest` (вкладка «Инструменты»,
-  диалог правила, шаблон заполняет action/resource). Все тесты проходят.
-  `AgentRuntimeRecreationTest` проверяет event bus при `Activity.recreate()`:
-  остаётся один постоянный listener, после закрытия Activity — ноль.
-  Все 4 теста проходят. Запуск через `adb shell am instrument` не удаляет
-  app package, в отличие от `connectedDebugAndroidTest`.
+  конкурентная запись сообщений), `SettingsUiTest` (вкладка «Инструменты»,
+  диалог правила; вкладка «Лимиты»), `DocumentIOTest`,
+  `AgentRuntimeRecreationTest`, `TerminalScriptTest` (многострочный
+  shell-скрипт, `;`, пайп), `RunLimitsPersistenceTest` и
+  `PermissionNotificationTest` (фоновый запрос разрешения) и
+  `ImageScaleTest` (resize/compress изображения). Все 13 тестов
+  проходят. Запуск через `adb shell am instrument` не удаляет app package,
+  в отличие от `connectedDebugAndroidTest`. На рабочем телефоне
+  `connectedDebugAndroidTest` не использовать: AGP удаляет package после
+  прогона и вместе с ним историю, настройки и ключи. Только
+  `adb install -r` + `am instrument` и предварительный backup БД/префов.
 - `AgentRuntime` рассылает события нескольким подписчикам: Activity
   регистрируется постоянно, голосовой сервис — как listener текущего run.
   Переподключение Activity больше не затирает единственный `uiListener`.
@@ -679,8 +719,9 @@ public final class ToolSpec {
   Прерванные подтверждения/вопросы показываются баннером над чатом с кнопкой
   «Скрыть» (статус меняется на `dismissed`).
 - Подготовка релиза: `docs/release-checklist.md`, `CHANGELOG.md`.
-- Последний опубликованный релиз: `0.3.4`. Изменения developer-терминала
-  входят в него.
+- Последний опубликованный релиз: `0.4.0` (2026-12-12). В него входят
+  persistent shell, настраиваемые лимиты, compaction-роль, фоновые
+  подтверждения и явная обработка изображений.
 
 ## 18. Что остаётся после terminal
 
@@ -706,6 +747,16 @@ public final class ToolSpec {
   при удалении сессии; сейчас это память процесса и предупреждение в диалоге.
 - Полноценный PTY/xterm для `vim`, `top`, интерактивных программ — отдельный
   этап, не MVP.
+- Persistent shell для агента: **реализовано** как отдельная оболочка на run,
+  не общая с ручным терминалом. `TerminalUserService` держит отдельные
+  `agentShell`/`agentInput`/`agentCwd`/marker; AIDL получил
+  `startAgentSession/executeAgent/cancelAgent/closeAgentSession`. Команда
+  завершается маркером с `$?` и `$PWD`; cwd/env сохраняются внутри run, но не
+  между разными run. `TerminalManager` закрывает сессию в `AgentRuntime`
+  после run; при ошибке shell сессия сбрасывается. Пока это один agent shell
+  на процесс (agent runs сериализованы), без idle-TTL и без one-shot fallback.
+  Это удобство, но не главный ускоритель: основная задержка — model round-trip
+  и трёхшаговый screenshot-путь.
 - Выбор рабочей папки/проекта и корректная работа с SAF-путями; сейчас
   по умолчанию только внешние файлы приложения.
 - Матрица Android 10–17 и производителей: Shizuku pairing, перезапуск сервера,

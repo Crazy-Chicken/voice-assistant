@@ -17,6 +17,7 @@ import java.util.List;
 public final class AgentRoleStore {
     public static final String ROLE_EXPLORE = "explore";
     public static final String ROLE_WRITER = "writer";
+    public static final String ROLE_COMPACTION = "compaction";
 
     private static final String PREFS = "opencode_voice_agent_roles";
     private static final int MAX_AUTO_CANDIDATES = 12;
@@ -210,10 +211,16 @@ public final class AgentRoleStore {
     }
 
     public static RoleModel automatic(String providerId, List<ProviderClient.ModelInfo> infos) {
+        return automatic(providerId, infos, true);
+    }
+
+    public static RoleModel automatic(String providerId,
+                                      List<ProviderClient.ModelInfo> infos,
+                                      boolean requireTools) {
         List<ProviderClient.ModelInfo> priced = new ArrayList<>();
         for (ProviderClient.ModelInfo info : infos) {
             if (info == null || info.id == null || info.id.isEmpty()) continue;
-            if (!info.priceKnown || !info.toolsSupported) continue;
+            if (!info.priceKnown || (requireTools && !info.toolsSupported)) continue;
             priced.add(info);
         }
         priced.sort((left, right) ->

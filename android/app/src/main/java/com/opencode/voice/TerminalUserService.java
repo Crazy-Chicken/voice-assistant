@@ -45,6 +45,18 @@ public final class TerminalUserService extends ITerminalService.Stub {
     private volatile boolean outputTruncated;
     private volatile ScheduledFuture<?> timeoutFuture;
 
+    private volatile Process agentShell;
+    private volatile BufferedWriter agentInput;
+    private volatile ITerminalCallback agentCallback;
+    private volatile String agentCwd = "/sdcard";
+    private volatile String agentMarker;
+    private volatile boolean agentRunning;
+    private volatile long agentStartedAt;
+    private volatile int agentMaxBytes;
+    private volatile int agentOutputBytes;
+    private volatile boolean agentTruncated;
+    private volatile ScheduledFuture<?> agentTimeoutFuture;
+
     public TerminalUserService() {
     }
 
@@ -54,6 +66,10 @@ public final class TerminalUserService extends ITerminalService.Stub {
     @Override
     public void startSession(String cwd, ITerminalCallback newCallback) {
         synchronized (lock) {
+            if (agentShell != null || agentRunning) {
+                errorTo(newCallback, "Агент использует терминал");
+                return;
+            }
             closeLocked();
             callback = newCallback;
             sessionCwd = normalizeCwd(cwd);
@@ -87,6 +103,10 @@ public final class TerminalUserService extends ITerminalService.Stub {
             return;
         }
         synchronized (lock) {
+            if (agentShell != null || agentRunning) {
+                error("Агент использует терминал");
+                return;
+            }
             if (shell == null || shellInput == null || callback == null) {
                 error("Сессия терминала не запущена");
                 return;
@@ -124,7 +144,8 @@ public final class TerminalUserService extends ITerminalService.Stub {
             return;
         }
         synchronized (lock) {
-            if (commandRunning || shell != null) {
+            if (commandRunning || shell != null || agentShell != null
+                    || agentRunning) {
                 error("Терминал занят другой сессией");
                 return;
             }
@@ -169,6 +190,246 @@ public final class TerminalUserService extends ITerminalService.Stub {
                     }
                 }
             });
+        }
+    }
+
+    @Override
+    public void startAgentSession(String cwd, ITerminalCallback newCallback) {
+        synchronized (lock) {
+            if (shell != null || commandRunning) {
+                errorTo(newCallback, "Ручной терминал использует shell");
+                return;
+            }
+            closeAgentLocked();
+            agentCallback = newCallback;
+            agentCwd = normalizeCwd(cwd);
+            if (agentCallback == null) return;
+            try {
+                agentShell = new ProcessBuilder("/system/bin/setsid", "/system/bin/sh")
+                        .directory(new File(agentCwd))
+                        .redirectErrorStream(false)
+                        .start();
+                agentInput = new BufferedWriter(new OutputStreamWriter(
+                        agentShell.getOutputStream(), StandardCharsets.UTF_8));
+                startAgentReader(agentShell.getInputStream(), true);
+                startAgentReader(agentShell.getErrorStream(), false);
+            } catch (Exception e) {
+                closeAgentLocked();
+                errorTo(newCallback, "Не удалось запустить agent shell: " + e.getMessage());
+            }
+        }
+    }
+
+    @Override
+    public void executeAgent(String command, int timeoutMs, int maxBytes,
+                             ITerminalCallback newCallback) {
+        String text = command == null ? "" : command;
+        if (text.trim().isEmpty()) {
+            errorTo(newCallback, "Пустая команда");
+            return;
+        }
+        synchronized (lock) {
+            if (agentShell == null || agentInput == null) {
+                errorTo(newCallback, "Agent shell не запущен");
+                return;
+            }
+            if (shell != null || commandRunning) {
+                errorTo(newCallback, "Ручной терминал использует shell");
+                return;
+            }
+            if (agentRunning) {
+                errorTo(newCallback, "Предыдущая agent-команда ещё выполняется");
+                return;
+            }
+            agentCallback = newCallback;
+            agentRunning = true;
+            agentStartedAt = System.currentTimeMillis();
+            agentMaxBytes = clamp(maxBytes, MIN_OUTPUT_BYTES, MAX_OUTPUT_BYTES);
+            agentOutputBytes = 0;
+            agentTruncated = false;
+            String nonce = "__VOICE_AGENT_" + UUID.randomUUID()
+                    .toString().replace("-", "") + "__";
+            agentMarker = nonce;
+            try {
+                String wrapped = text + "\nprintf '\\n" + nonce
+                        + "%s|%s\\n' \"$?\" \"$PWD\"\n";
+                agentInput.write(wrapped);
+                agentInput.flush();
+                scheduleAgentTimeout(nonce, timeoutMs);
+            } catch (Exception e) {
+                agentRunning = false;
+                errorTo(newCallback, "Не удалось передать agent-команду: "
+                        + e.getMessage());
+            }
+        }
+    }
+
+    @Override
+    public void cancelAgent() {
+        synchronized (lock) {
+            if (!agentRunning) {
+                killAgentLocked();
+                return;
+            }
+            killAgentLocked();
+            agentRunning = false;
+            cancelAgentTimeoutLocked();
+            ITerminalCallback cb = agentCallback;
+            if (cb != null) {
+                try {
+                    cb.onExit(130, agentDuration(), agentTruncated, agentCwd);
+                } catch (RemoteException ignored) {
+                }
+            }
+        }
+    }
+
+    @Override
+    public void closeAgentSession() {
+        synchronized (lock) {
+            closeAgentLocked();
+        }
+    }
+
+    private Thread startAgentReader(java.io.InputStream input, boolean stdout) {
+        Thread thread = new Thread(() -> {
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (stdout && agentMarker != null && line.startsWith(agentMarker)
+                            && agentRunning) {
+                        String tail = line.substring(agentMarker.length());
+                        int split = tail.indexOf('|');
+                        int exit = -1;
+                        String cwd = agentCwd;
+                        if (split >= 0) {
+                            try {
+                                exit = Integer.parseInt(tail.substring(0, split));
+                            } catch (Exception ignored) {
+                            }
+                            cwd = tail.substring(split + 1);
+                        }
+                        if (cwd != null && !cwd.isEmpty()) agentCwd = cwd;
+                        finishAgent(exit, agentCwd, false);
+                    } else {
+                        emitAgent(stdout ? "stdout" : "stderr", line + "\n");
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (agentRunning && stdout && agentMarker != null) {
+                    finishAgent(-1, agentCwd, true);
+                }
+            }
+        }, stdout ? "agent-stdout" : "agent-stderr");
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
+    }
+
+    private void emitAgent(String stream, String chunk) {
+        if (chunk == null || chunk.isEmpty()) return;
+        ITerminalCallback cb = agentCallback;
+        if (cb == null) return;
+        String outgoing;
+        synchronized (lock) {
+            if (!agentRunning || cb != agentCallback) return;
+            if (agentOutputBytes >= agentMaxBytes) {
+                if (agentTruncated) return;
+                agentTruncated = true;
+                outgoing = "\n...[вывод обрезан]\n";
+            } else {
+                int remaining = agentMaxBytes - agentOutputBytes;
+                outgoing = chunk.length() <= remaining
+                        ? chunk : chunk.substring(0, remaining);
+                agentOutputBytes += outgoing.length();
+                if (outgoing.length() < chunk.length()) agentTruncated = true;
+            }
+        }
+        try {
+            cb.onOutput(stream, outgoing);
+        } catch (RemoteException ignored) {
+        }
+    }
+
+    private void finishAgent(int exitCode, String cwd, boolean truncated) {
+        ITerminalCallback cb;
+        int duration;
+        boolean wasTruncated;
+        synchronized (lock) {
+            if (!agentRunning) return;
+            agentRunning = false;
+            cancelAgentTimeoutLocked();
+            cb = agentCallback;
+            duration = agentDuration();
+            wasTruncated = agentTruncated || truncated;
+            if (cwd != null && !cwd.isEmpty()) agentCwd = cwd;
+        }
+        if (cb != null) {
+            try {
+                cb.onExit(exitCode, duration, wasTruncated, agentCwd);
+            } catch (RemoteException ignored) {
+            }
+        }
+    }
+
+    private void scheduleAgentTimeout(final String expectedMarker, int timeoutMs) {
+        cancelAgentTimeoutLocked();
+        long timeout = clamp(timeoutMs, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
+        agentTimeoutFuture = scheduler.schedule(() -> {
+            synchronized (lock) {
+                if (!agentRunning
+                        || (expectedMarker != null
+                        && !expectedMarker.equals(agentMarker))) {
+                    return;
+                }
+                killAgentLocked();
+                agentRunning = false;
+                cancelAgentTimeoutLocked();
+            }
+            ITerminalCallback cb = agentCallback;
+            if (cb != null) {
+                try {
+                    cb.onExit(-1, agentDuration(), true, agentCwd);
+                } catch (RemoteException ignored) {
+                }
+            }
+        }, timeout, TimeUnit.MILLISECONDS);
+    }
+
+    private void cancelAgentTimeoutLocked() {
+        if (agentTimeoutFuture != null) {
+            agentTimeoutFuture.cancel(false);
+            agentTimeoutFuture = null;
+        }
+    }
+
+    private void closeAgentLocked() {
+        agentRunning = false;
+        cancelAgentTimeoutLocked();
+        killAgentLocked();
+        agentInput = null;
+        agentMarker = null;
+        agentCallback = null;
+    }
+
+    private void killAgentLocked() {
+        Process process = agentShell;
+        agentShell = null;
+        agentInput = null;
+        if (process != null) killTree(process);
+    }
+
+    private int agentDuration() {
+        return (int) Math.max(0, System.currentTimeMillis() - agentStartedAt);
+    }
+
+    private static void errorTo(ITerminalCallback cb, String message) {
+        if (cb == null) return;
+        try {
+            cb.onError(message == null ? "Ошибка терминала" : message);
+        } catch (RemoteException ignored) {
         }
     }
 
@@ -332,6 +593,7 @@ public final class TerminalUserService extends ITerminalService.Stub {
         activeProcess = null;
         marker = null;
         callback = null;
+        closeAgentLocked();
     }
 
     private void killCurrentLocked() {

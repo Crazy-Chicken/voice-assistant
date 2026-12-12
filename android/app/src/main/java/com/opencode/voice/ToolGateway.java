@@ -35,10 +35,23 @@ public final class ToolGateway {
     }
 
     public ToolResult execute(ToolSpec spec, JSONObject args) {
+        return execute(spec, args, 0);
+    }
+
+    /**
+     * Executes with an optional absolute deadline. The tool timeout is capped
+     * by the remaining run budget so a single long command cannot overshoot
+     * the configured wall-clock limit.
+     */
+    public ToolResult execute(ToolSpec spec, JSONObject args, long deadlineMs) {
         if (spec == null) {
             return ToolResult.error("TOOL_ERROR: инструмент не найден");
         }
         JSONObject arguments = args == null ? new JSONObject() : args;
+        if (deadlineMs > 0 && deadlineMs <= System.currentTimeMillis()) {
+            return ToolResult.error("TOOL_ERROR: бюджет времени исчерпан "
+                    + "до запуска инструмента");
+        }
         if ("terminal_exec".equals(spec.name) && terminal != null
                 && !terminal.canUse()) {
             return ToolResult.error("TOOL_ERROR: терминал не готов: "
@@ -56,6 +69,16 @@ public final class ToolGateway {
                         + spec.name + "\". Не повторяй его без новой команды пользователя.");
             }
         }
+        long timeoutMs = spec.timeoutMs;
+        if (deadlineMs > 0) {
+            long remaining = deadlineMs - System.currentTimeMillis();
+            if (remaining <= 0) {
+                return ToolResult.error("TOOL_ERROR: бюджет времени исчерпан "
+                        + "во время подтверждения инструмента");
+            }
+            timeoutMs = Math.min(timeoutMs, remaining);
+        }
+        final long maxWaitMs = timeoutMs;
         String output;
         Future<String> future = EXECUTOR.submit(() -> {
             if ("terminal_exec".equals(spec.name)) {
@@ -63,22 +86,31 @@ public final class ToolGateway {
                     return "TOOL_ERROR: терминал недоступен";
                 }
                 int timeoutSec = arguments.optInt("timeout_sec", 120);
-                int timeoutMs = Math.max(1, Math.min(600, timeoutSec)) * 1_000;
+                long terminalTimeoutMs =
+                        Math.max(1, Math.min(600, timeoutSec)) * 1_000L;
+                if (deadlineMs > 0) {
+                    terminalTimeoutMs = Math.min(terminalTimeoutMs,
+                            Math.max(0, deadlineMs - System.currentTimeMillis()));
+                }
+                if (terminalTimeoutMs <= 0) {
+                    return "TOOL_ERROR: бюджет времени исчерпан "
+                            + "до запуска terminal_exec";
+                }
                 return terminal.runAgentBlocking(
                         arguments.optString("command", ""),
                         arguments.optString("cwd", ""),
-                        timeoutMs);
+                        (int) terminalTimeoutMs);
             }
             return "artifact_read".equals(spec.name)
                     ? ArtifactStore.read(context, arguments)
                     : mcp.callTool(spec.name, arguments);
         });
         try {
-            output = future.get(spec.timeoutMs, TimeUnit.MILLISECONDS);
+            output = future.get(maxWaitMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             future.cancel(true);
             return ToolResult.error("TOOL_ERROR: инструмент \"" + spec.name
-                    + "\" не завершился за " + (spec.timeoutMs / 1000) + " с");
+                    + "\" не завершился за " + (maxWaitMs / 1000) + " с");
         } catch (InterruptedException e) {
             future.cancel(true);
             Thread.currentThread().interrupt();

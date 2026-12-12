@@ -9,5 +9,10 @@ interface ITerminalService {
     void close() = 4;
     void runOnce(String command, String cwd, int timeoutMs, int maxBytes,
                  ITerminalCallback callback) = 5;
+    void startAgentSession(String cwd, ITerminalCallback callback) = 6;
+    void executeAgent(String command, int timeoutMs, int maxBytes,
+                      ITerminalCallback callback) = 7;
+    void cancelAgent() = 8;
+    void closeAgentSession() = 9;
     void destroy() = 16777114;
 }

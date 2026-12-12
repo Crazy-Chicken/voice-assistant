@@ -253,8 +253,12 @@ public class McpManager {
                     addTool(tools, server, "device_file_read",
                             "Прочитать текст, DOCX, XLSX, PPTX, PDF, ODT/ODS/ODP, RTF, HTML "
                                     + "или передать изображение vision-модели по URI из "
-                                    + "device_file_search. Для видео используй device_video_analyze.",
-                            schema("uri", "string", "content:// URI файла", true));
+                                    + "device_file_search. Для видео используй device_video_analyze. "
+                                    + "Изображения по умолчанию передаются без сжатия; resize=true "
+                                    + "используй только если пользователь прямо попросил уменьшить/сжать.",
+                            schema("uri", "string", "content:// URI файла", true,
+                                    "resize", "boolean",
+                                    "Уменьшить изображение перед передачей; только по прямой просьбе пользователя", false));
                     toolRefs.put("device_file_read",
                             ref(server, "device_file_read", TYPE_FILES));
                     addTool(tools, server, "device_file_send_to_chat",
@@ -795,9 +799,25 @@ public class McpManager {
             if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
             String mime = context.getContentResolver().getType(android.net.Uri.parse(uri));
             if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("image/")) {
-                VisionAttachment image = FileTools.readImage(context, uri);
+                VisionAttachment image = FileTools.readImage(context, uri,
+                        args.optBoolean("resize", false));
                 visionImages.add(image);
-                return "Изображение " + image.name + " передано модели для анализа.";
+                StringBuilder note = new StringBuilder();
+                note.append("Изображение ").append(image.name)
+                        .append(" передано модели для анализа");
+                if (image.width > 0 && image.height > 0) {
+                    note.append(" (").append(image.width).append("×")
+                            .append(image.height);
+                }
+                if (image.originalBytes > 0 && image.bytes != null) {
+                    note.append(", ").append(FileTools.humanSize(image.bytes.length));
+                    if (image.resized) {
+                        note.append(" после сжатия с ")
+                                .append(FileTools.humanSize(image.originalBytes));
+                    }
+                }
+                note.append(").");
+                return note.toString();
             }
             if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/")) {
                 return "Это видеофайл. Содержимое видео не читается как текст. "

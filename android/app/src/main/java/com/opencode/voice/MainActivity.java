@@ -97,6 +97,8 @@ public class MainActivity extends AppCompatActivity
     private AlertDialog permissionDialog;
     private String permissionRequestId = "";
     private PermissionManager.Callback permissionCallback;
+    private PermissionManager.Request permissionRequest;
+    private boolean activityResumed;
     private AlertDialog questionDialog;
     private String questionRequestId = "";
     private QuestionManager.Callback questionCallback;
@@ -299,6 +301,10 @@ public class MainActivity extends AppCompatActivity
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
+        if (permissionRequest != null) {
+            PermissionNotifications.cancel(this, permissionRequest.id);
+        }
         if (!appliedTheme.equals(ThemeManager.current(this))) {
             recreate();
             return;
@@ -329,6 +335,10 @@ public class MainActivity extends AppCompatActivity
     @Override
     protected void onPause() {
         super.onPause();
+        activityResumed = false;
+        if (permissionRequest != null) {
+            PermissionNotifications.show(this, permissionRequest);
+        }
         cancelAutoListen();
         cancelBargeIn();
         cancelContinuousTimeout();
@@ -1737,6 +1747,18 @@ public class MainActivity extends AppCompatActivity
             cancelApprovalVoice();
             permissionRequestId = request.id;
             permissionCallback = callback;
+            permissionRequest = request;
+            PermissionManager.register(request.id, new PermissionManager.Callback() {
+                @Override
+                public void resolve(boolean allow, boolean remember) {
+                    runOnUiThread(() -> resolvePermission(allow, remember));
+                }
+
+                @Override
+                public void resolveForSession() {
+                    runOnUiThread(MainActivity.this::resolvePermissionForSession);
+                }
+            });
             String fullDiff = FileTools.fullDiffForTool(this, request.tool, request.arguments);
             CharSequence message = request.title + "\n\n" + request.details;
             MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
@@ -1771,7 +1793,10 @@ public class MainActivity extends AppCompatActivity
                 }
             }
             setStatus("Жду подтверждения...");
-            if (voiceMode && prefs.getBoolean(
+            if (!activityResumed) {
+                PermissionNotifications.show(this, request);
+            }
+            if (activityResumed && voiceMode && prefs.getBoolean(
                     PermissionManager.PREF_VOICE_PROMPT, false)) {
                 approvalVoiceRequestId = request.id;
                 if (tts != null) {
@@ -1890,9 +1915,13 @@ public class MainActivity extends AppCompatActivity
 
     private void resolvePermission(boolean allow, boolean remember) {
         cancelApprovalVoice();
+        String requestId = permissionRequestId;
+        PermissionManager.unregister(requestId);
+        PermissionNotifications.cancel(this, requestId);
         PermissionManager.Callback callback = permissionCallback;
         permissionCallback = null;
         permissionRequestId = "";
+        permissionRequest = null;
         if (permissionDialog != null) {
             permissionDialog.dismiss();
             permissionDialog = null;
@@ -1906,9 +1935,13 @@ public class MainActivity extends AppCompatActivity
 
     private void resolvePermissionForSession() {
         cancelApprovalVoice();
+        String requestId = permissionRequestId;
+        PermissionManager.unregister(requestId);
+        PermissionNotifications.cancel(this, requestId);
         PermissionManager.Callback callback = permissionCallback;
         permissionCallback = null;
         permissionRequestId = "";
+        permissionRequest = null;
         if (permissionDialog != null) {
             permissionDialog.dismiss();
             permissionDialog = null;

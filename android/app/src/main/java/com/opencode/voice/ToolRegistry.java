@@ -102,7 +102,10 @@ public final class ToolRegistry {
             JSONObject properties = new JSONObject();
             JSONObject command = new JSONObject();
             command.put("type", "string");
-            command.put("description", "Команда для /system/bin/sh. Пользователь увидит её перед запуском.");
+            command.put("description",
+                    "Shell-скрипт для /system/bin/sh: одна или несколько команд "
+                            + "через `;`, `&&`, новые строки, пайпы и redirects. "
+                            + "Пользователь увидит его перед запуском.");
             properties.put("command", command);
             JSONObject cwd = new JSONObject();
             cwd.put("type", "string");
@@ -114,7 +117,7 @@ public final class ToolRegistry {
             properties.put("timeout_sec", timeout);
             JSONObject description = new JSONObject();
             description.put("type", "string");
-            description.put("description", "Короткое описание, зачем нужна команда.");
+            description.put("description", "Короткое описание, зачем нужен скрипт.");
             properties.put("description", description);
             JSONObject schema = new JSONObject();
             schema.put("type", "object");
@@ -123,16 +126,22 @@ public final class ToolRegistry {
             registry.specs.put("terminal_exec", new ToolSpec(
                     "terminal_exec",
                     "Терминал (shell)",
-                    "Выполнить одну команду через Shizuku в UID shell (не root). "
-                            + "Команда выполняется в /system/bin/sh, без общего состояния "
-                            + "с ручным терминалом. Используй для диагностики и управления "
-                            + "устройством: dumpsys, settings get/put, pm, am, logcat, "
-                            + "проверка VPN/сети, пакетов и системных настроек. Если нужен "
-                            + "точный статус VPN или настройка, terminal_exec предпочтительнее "
-                            + "device_network_status. Это опасный инструмент: каждая команда "
-                            + "требует подтверждения пользователя. Возвращает exit code, "
-                            + "stdout и stderr. Не используй для интерактивных программ "
-                            + "и не запускай su.",
+                    "Выполнить shell-скрипт через Shizuku в UID 2000 (shell, не root). "
+                            + "Можно передавать многострочный скрипт и цепочки: `;`, `&&`, "
+                            + "`||`, пайпы, redirects, подстановки и циклы. Пример: "
+                            + "`am start -n pkg/.MainActivity; sleep 3; "
+                            + "uiautomator dump /sdcard/ui.xml >/dev/null; "
+                            + "grep -o 'text=\"[^\"]*\"' /sdcard/ui.xml`. Умеет почти всё, "
+                            + "что доступно shell UID 2000: am, pm, cmd, settings, dumpsys, "
+                            + "input tap/swipe/text/keyevent, uiautomator dump, screencap, "
+                            + "файлы, пакеты, сеть, настройки. Ограничения: нет root, "
+                            + "su/sudo запрещены, нет интерактивного TTY, часть системных "
+                            + "API недоступна, вывод ограничен. input text надёжно работает "
+                            + "для латиницы и цифр, кириллица может не вводиться. Для "
+                            + "UI-автоматизации объединяй действие и проверку в одной команде; "
+                            + "текстовый uiautomator dump предпочтительнее скриншота. Доступ "
+                            + "регулируется permission-политикой: destructive-команды требуют "
+                            + "подтверждения. Возвращает exit code, stdout, stderr и cwd.",
                     schema,
                     "terminal.exec",
                     PermissionManager.RISK_DESTRUCTIVE,

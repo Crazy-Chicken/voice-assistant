@@ -212,6 +212,8 @@ public final class AgentRuntime {
                     engineListener, CANCEL, resume, voice);
         } catch (Exception e) {
             error = ProviderClient.friendlyError(e, provider == null ? "" : provider.name);
+        } finally {
+            TerminalManager.get(context).closeAgentShell();
         }
 
         final ProviderClient.Result finalResult = result;

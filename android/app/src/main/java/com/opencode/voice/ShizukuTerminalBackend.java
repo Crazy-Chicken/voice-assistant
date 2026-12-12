@@ -23,6 +23,9 @@ public final class ShizukuTerminalBackend {
     }
 
     private static final long BIND_TIMEOUT_MS = 12_000L;
+    // Bump when the ITerminalService AIDL changes so Shizuku starts a fresh
+    // UserService instead of reusing a process with the old interface.
+    private static final int USER_SERVICE_VERSION = 9;
 
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -42,7 +45,7 @@ public final class ShizukuTerminalBackend {
                 .tag("voice-assistant-terminal")
                 .processNameSuffix("terminal")
                 .debuggable(BuildConfig.DEBUG)
-                .version(BuildConfig.VERSION_CODE);
+                .version(USER_SERVICE_VERSION);
         Shizuku.addBinderDeadListener(binderDeadListener);
     }
 
@@ -164,6 +167,53 @@ public final class ShizukuTerminalBackend {
             current.runOnce(command, cwd, timeoutMs, maxBytes, new Callback(value));
         } catch (RemoteException e) {
             notifyError(value, "Не удалось запустить команду: " + e.getMessage());
+        }
+    }
+
+    public void startAgentSession(String cwd, Listener value) {
+        listener = value;
+        ITerminalService current = service;
+        if (current == null) {
+            notifyError(value, "Shizuku UserService не подключён");
+            return;
+        }
+        try {
+            current.startAgentSession(cwd, new Callback(value));
+        } catch (RemoteException e) {
+            notifyError(value, "Не удалось открыть agent shell: " + e.getMessage());
+        }
+    }
+
+    public void executeAgent(String command, int timeoutMs, int maxBytes,
+                             Listener value) {
+        listener = value;
+        ITerminalService current = service;
+        if (current == null) {
+            notifyError(value, "Shizuku UserService не подключён");
+            return;
+        }
+        try {
+            current.executeAgent(command, timeoutMs, maxBytes, new Callback(value));
+        } catch (RemoteException e) {
+            notifyError(value, "Не удалось выполнить agent-команду: " + e.getMessage());
+        }
+    }
+
+    public void cancelAgent() {
+        ITerminalService current = service;
+        if (current == null) return;
+        try {
+            current.cancelAgent();
+        } catch (RemoteException ignored) {
+        }
+    }
+
+    public void closeAgentSession() {
+        ITerminalService current = service;
+        if (current == null) return;
+        try {
+            current.closeAgentSession();
+        } catch (RemoteException ignored) {
         }
     }
 

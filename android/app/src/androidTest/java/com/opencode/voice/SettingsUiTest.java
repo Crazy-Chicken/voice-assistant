@@ -7,6 +7,8 @@ import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
+import static org.hamcrest.Matchers.containsString;
+
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
@@ -36,6 +38,32 @@ public class SettingsUiTest {
             onView(withText("Шаблон: Файлы: запись")).check(matches(isDisplayed()));
             onView(withText("files.write")).check(matches(isDisplayed()));
             onView(withText("Отмена")).perform(click());
+        }
+    }
+
+    @Test
+    public void limitsTabShowsAgentBudgets() {
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 7) {
+                    tabs.getTabAt(7).select();
+                }
+            });
+            onView(withText(containsString("Токены за run")))
+                    .check(matches(isDisplayed()));
+            onView(withText(containsString("Стоимость за run")))
+                    .check(matches(isDisplayed()));
+            onView(withText(containsString("Время за run"))).perform(click());
+            onView(withText("Время агента")).check(matches(isDisplayed()));
+            onView(withText("Отмена")).perform(click());
+            onView(withText(containsString("Стоимость:")))
+                    .perform(scrollTo())
+                    .check(matches(isDisplayed()));
+            onView(withText(containsString("Сжатие при")))
+                    .perform(scrollTo())
+                    .check(matches(isDisplayed()));
         }
     }
 

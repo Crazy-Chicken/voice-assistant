@@ -431,6 +431,7 @@ public final class ProviderClient {
         body.put("model", model);
         body.put("messages", messages);
         body.put("stream", false);
+        body.put("max_tokens", provider.effectiveOutputLimit());
         boolean temperatureUnsupported = provider.modelConfigKnown
                 && !provider.supportsTemperature;
         if (!temperatureUnsupported) {
@@ -484,7 +485,11 @@ public final class ProviderClient {
 
             String lower = errorMessage(raw).toLowerCase(Locale.ROOT);
             String removable = "";
-            if (body.has("reasoning_effort") && lower.contains("reasoning_effort")) {
+            if (body.has("max_tokens")
+                    && (lower.contains("max_tokens")
+                    || lower.contains("max_completion_tokens"))) {
+                removable = "max_tokens";
+            } else if (body.has("reasoning_effort") && lower.contains("reasoning_effort")) {
                 removable = "reasoning_effort";
             } else if (body.has("temperature") && lower.contains("temperature")) {
                 removable = "temperature";
@@ -572,6 +577,7 @@ public final class ProviderClient {
         body.put("model", model);
         body.put("messages", messages);
         body.put("stream", true);
+        body.put("max_tokens", provider.effectiveOutputLimit());
         boolean temperatureUnsupported = provider.modelConfigKnown
                 && !provider.supportsTemperature;
         if (!temperatureUnsupported) {
@@ -714,7 +720,7 @@ public final class ProviderClient {
                 result.totalTokens = usage.optInt("total_tokens",
                         result.promptTokens + result.completionTokens);
             } else {
-                result.promptTokens = estimateTokens(messages.toString());
+                result.promptTokens = AgentContextBudget.estimateMessages(messages);
                 result.completionTokens = estimateTokens(content.toString());
                 result.totalTokens = result.promptTokens + result.completionTokens;
             }

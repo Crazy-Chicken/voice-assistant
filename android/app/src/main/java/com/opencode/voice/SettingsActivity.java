@@ -89,6 +89,7 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton modelButton;
     private MaterialButton roleExploreButton;
     private MaterialButton roleWriterButton;
+    private MaterialButton roleCompactionButton;
     private MaterialButton reasoningButton;
     private MaterialButton topKButton;
     private TextView modelParamsHint;
@@ -138,6 +139,19 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchMaterial terminalToggle;
     private MaterialButton terminalPreferenceButton;
     private boolean terminalToggleUpdating;
+    private MaterialButton limitAgentTokensButton;
+    private MaterialButton limitAgentTimeButton;
+    private MaterialButton limitAgentCostButton;
+    private MaterialButton limitLoopButton;
+    private MaterialButton limitChatStepsButton;
+    private MaterialButton limitChatTokensButton;
+    private MaterialButton limitChatTimeButton;
+    private MaterialButton limitSubagentTokensButton;
+    private MaterialButton limitSubagentTimeButton;
+    private MaterialButton limitSubagentCostButton;
+    private MaterialButton limitSubagentLoopButton;
+    private MaterialButton limitContextPercentButton;
+    private MaterialButton limitContextRecentButton;
     private final Shizuku.OnRequestPermissionResultListener shizukuPermissionListener =
             (requestCode, grantResult) -> {
                 if (requestCode == REQ_SHIZUKU_PERMISSION) refreshTerminalUi();
@@ -149,6 +163,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private SharedPreferences prefs;
     private ProviderStore providerStore;
+    private RunLimits limits;
     private TextView connectionProviderText;
     private final LinkedHashSet<String> selectedMcp = new LinkedHashSet<>();
 
@@ -166,6 +181,10 @@ public class SettingsActivity extends AppCompatActivity {
         void accept(float value);
     }
 
+    private interface IntConsumer {
+        void accept(int value);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         setTheme(ThemeManager.themeRes(this));
@@ -176,6 +195,7 @@ public class SettingsActivity extends AppCompatActivity {
         }
         prefs = getSharedPreferences("opencode_voice", MODE_PRIVATE);
         providerStore = new ProviderStore(this);
+        limits = RunLimits.load(this);
         mcpManager = new McpManager(this);
         commandStore = new PromptCommandStore(this);
         selectedMcp.clear();
@@ -278,6 +298,7 @@ public class SettingsActivity extends AppCompatActivity {
         buildStatsPage(pagesContainer);
         buildMcpPage(pagesContainer);
         buildDeveloperPage(pagesContainer);
+        buildLimitsPage(pagesContainer);
         buildThemePage(pagesContainer);
 
         tabLayout.setTabMode(TabLayout.MODE_SCROLLABLE);
@@ -288,6 +309,7 @@ public class SettingsActivity extends AppCompatActivity {
         tabLayout.addTab(tabLayout.newTab().setText("Статистика"));
         tabLayout.addTab(tabLayout.newTab().setText("Инструменты"));
         tabLayout.addTab(tabLayout.newTab().setText("Разработчик"));
+        tabLayout.addTab(tabLayout.newTab().setText("Лимиты"));
         tabLayout.addTab(tabLayout.newTab().setText("Вид"));
         tabLayout.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
@@ -304,6 +326,7 @@ public class SettingsActivity extends AppCompatActivity {
                     refreshPermissionRules();
                 }
                 if (tab.getPosition() == 6) refreshTerminalUi();
+                if (tab.getPosition() == 7) refreshLimitsUi();
             }
 
             @Override
@@ -372,8 +395,13 @@ public class SettingsActivity extends AppCompatActivity {
         roleWriterButton.setOnClickListener(v ->
                 showRoleModelDialog(AgentRoleStore.ROLE_WRITER));
         roles.addView(roleWriterButton);
+        roleCompactionButton = secondaryButton("Модель compaction: как у агента");
+        roleCompactionButton.setOnClickListener(v ->
+                showRoleModelDialog(AgentRoleStore.ROLE_COMPACTION));
+        roles.addView(roleCompactionButton);
         roles.addView(muted("Если модель не задана, помощник использует модель активного агента. "
-                + "«Авто» выбирает самую дешёвую модель с поддержкой инструментов из списка провайдера."));
+                + "«Авто» выбирает самую дешёвую модель с поддержкой инструментов; "
+                + "для compaction инструменты не требуются."));
         content.addView(rolesCard);
 
         content.addView(sectionTitle("Параметры модели"));
@@ -2432,6 +2460,306 @@ public class SettingsActivity extends AppCompatActivity {
                 .show();
     }
 
+    private void buildLimitsPage(FrameLayout container) {
+        LinearLayout content = newPage(container);
+        content.addView(sectionTitle("Лимиты выполнения"));
+        MaterialCardView introCard = card();
+        LinearLayout intro = cardContent(introCard);
+        intro.addView(muted("Это страховки, а не целевые значения. Любой исчерпанный "
+                + "лимит останавливает выполнение; агент после остановки просит "
+                + "модель подвести итог. Значения применяются к новым запускам."));
+        content.addView(introCard);
+
+        content.addView(sectionTitle("Агент"));
+        MaterialCardView agentCard = card();
+        LinearLayout agent = cardContent(agentCard);
+        limitAgentTokensButton = secondaryButton("");
+        limitAgentTokensButton.setOnClickListener(v -> showIntLimitDialog(
+                "Токены агента",
+                "Суммарные input+output токены за один run. При исчерпании "
+                        + "агент останавливается и просит модель сформулировать итог.",
+                limits.agentMaxTokens, 10_000, 50_000_000,
+                value -> limits.agentMaxTokens = value));
+        agent.addView(limitAgentTokensButton);
+
+        limitAgentTimeButton = secondaryButton("");
+        limitAgentTimeButton.setOnClickListener(v -> showIntLimitDialog(
+                "Время агента",
+                "Максимальная длительность одного run в минутах. После "
+                        + "исчерпания запускается финальный шаг с итогом.",
+                limits.agentMaxMinutes, 1, 240,
+                value -> limits.agentMaxMinutes = value));
+        agent.addView(limitAgentTimeButton);
+
+        limitAgentCostButton = secondaryButton("");
+        limitAgentCostButton.setOnClickListener(v -> showCostLimitDialog(
+                "Стоимость агента",
+                "Оценка стоимости run по ценам модели. Если провайдер не "
+                        + "публикует цены, этот лимит не срабатывает.",
+                limits.agentMaxCostUsd, value -> limits.agentMaxCostUsd = value));
+        agent.addView(limitAgentCostButton);
+
+        limitLoopButton = secondaryButton("");
+        limitLoopButton.setOnClickListener(v -> showIntLimitDialog(
+                "Защита от зацикливания",
+                "Сколько одинаковых вызовов подряд допускается. При достижении "
+                        + "лимита run останавливается. Меньше — строже, больше — "
+                        + "риск повторов side effects.",
+                limits.loopRepeatLimit, 2, 10,
+                value -> limits.loopRepeatLimit = value));
+        agent.addView(limitLoopButton);
+        agent.addView(muted("Токены считаются по usage провайдера, а не по "
+                + "локальной оценке. Стоимость учитывает также дочерние "
+                + "subagent-запуски."));
+        content.addView(agentCard);
+
+        content.addView(sectionTitle("Чат"));
+        MaterialCardView chatCard = card();
+        LinearLayout chat = cardContent(chatCard);
+        limitChatStepsButton = secondaryButton("");
+        limitChatStepsButton.setOnClickListener(v -> showIntLimitDialog(
+                "Шаги чата",
+                "Сколько циклов model→tool разрешено в Chat. Это не количество "
+                        + "сообщений: один шаг — один ответ модели и его tools.",
+                limits.chatMaxSteps, 1, 100,
+                value -> limits.chatMaxSteps = value));
+        chat.addView(limitChatStepsButton);
+
+        limitChatTokensButton = secondaryButton("");
+        limitChatTokensButton.setOnClickListener(v -> showIntLimitDialog(
+                "Токены чата",
+                "Суммарные токены за один ответ/серию шагов Chat.",
+                limits.chatMaxTokens, 10_000, 10_000_000,
+                value -> limits.chatMaxTokens = value));
+        chat.addView(limitChatTokensButton);
+
+        limitChatTimeButton = secondaryButton("");
+        limitChatTimeButton.setOnClickListener(v -> showIntLimitDialog(
+                "Время чата",
+                "Максимальная длительность ответа Chat в минутах.",
+                limits.chatMaxMinutes, 1, 120,
+                value -> limits.chatMaxMinutes = value));
+        chat.addView(limitChatTimeButton);
+        chat.addView(muted("Chat остаётся без терминала и MCP, но получает "
+                + "собственные страховки от зацикливания."));
+        content.addView(chatCard);
+
+        content.addView(sectionTitle("Subagents"));
+        MaterialCardView subagentCard = card();
+        LinearLayout subagent = cardContent(subagentCard);
+        limitSubagentTokensButton = secondaryButton("");
+        limitSubagentTokensButton.setOnClickListener(v -> showIntLimitDialog(
+                "Токены subagent",
+                "Суммарные input+output токены на один дочерний запуск. "
+                        + "При исчерпании subagent останавливается с явной ошибкой.",
+                limits.subagentMaxTokens, 10_000, 10_000_000,
+                value -> limits.subagentMaxTokens = value));
+        subagent.addView(limitSubagentTokensButton);
+
+        limitSubagentTimeButton = secondaryButton("");
+        limitSubagentTimeButton.setOnClickListener(v -> showIntLimitDialog(
+                "Время subagent",
+                "Максимальная длительность дочернего запуска в минутах.",
+                limits.subagentMaxMinutes, 1, 120,
+                value -> limits.subagentMaxMinutes = value));
+        subagent.addView(limitSubagentTimeButton);
+
+        limitSubagentCostButton = secondaryButton("");
+        limitSubagentCostButton.setOnClickListener(v -> showCostLimitDialog(
+                "Стоимость subagent",
+                "Оценка стоимости дочернего запуска по ценам модели. Если "
+                        + "провайдер не публикует цены, лимит не срабатывает.",
+                limits.subagentMaxCostUsd,
+                value -> limits.subagentMaxCostUsd = value));
+        subagent.addView(limitSubagentCostButton);
+
+        limitSubagentLoopButton = secondaryButton("");
+        limitSubagentLoopButton.setOnClickListener(v -> showIntLimitDialog(
+                "Защита subagent от зацикливания",
+                "Сколько одинаковых вызовов подряд допускается в дочернем "
+                        + "запуске. При достижении лимита subagent останавливается.",
+                limits.subagentLoopRepeatLimit, 2, 10,
+                value -> limits.subagentLoopRepeatLimit = value));
+        subagent.addView(limitSubagentLoopButton);
+        subagent.addView(muted("Набор настроек такой же, как у агента: токены, "
+                + "время, стоимость и защита от повторов. Subagent не может "
+                + "расширить права родителя; лимиты действуют для всех типов "
+                + "помощников."));
+        content.addView(subagentCard);
+
+        content.addView(sectionTitle("Контекст"));
+        MaterialCardView contextCard = card();
+        LinearLayout context = cardContent(contextCard);
+        limitContextPercentButton = secondaryButton("");
+        limitContextPercentButton.setOnClickListener(v -> showIntLimitDialog(
+                "Порог сжатия контекста",
+                "При каком заполнении окна модели начинать сжатие. Меньше — "
+                        + "больше запаса и раньше сжатие; больше — позже и "
+                        + "экономнее по вызовам compaction.",
+                limits.contextCompactPercent, 50, 100,
+                value -> limits.contextCompactPercent = value));
+        context.addView(limitContextPercentButton);
+
+        limitContextRecentButton = secondaryButton("");
+        limitContextRecentButton.setOnClickListener(v -> showIntLimitDialog(
+                "Свежий хвост контекста",
+                "Сколько последних токенов диалога не сжимать. Остальное "
+                        + "может быть заменено сводкой и artifact-ссылками.",
+                limits.contextRecentTokens, 4_000, 100_000,
+                value -> limits.contextRecentTokens = value));
+        context.addView(limitContextRecentButton);
+        context.addView(muted("Настройки контекста применяются к агенту, Chat и "
+                + "subagents. Tool-пары не разрываются; полные сокращённые "
+                + "результаты сохраняются в artifacts."));
+        content.addView(contextCard);
+
+        MaterialButton reset = secondaryButton("Сбросить лимиты к значениям по умолчанию");
+        reset.setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
+                .setTitle("Сбросить лимиты?")
+                .setMessage("Будут восстановлены значения: агент 1M/30 мин/$1, "
+                        + "чат 6 шагов/200k/10 мин, subagent 180k/4 мин/$1, "
+                        + "контекст 70%/15k.")
+                .setPositiveButton("Сбросить", (dialog, which) -> {
+                    limits.reset();
+                    limits.save(this);
+                    refreshLimitsUi();
+                    setStatus("Лимиты сброшены");
+                })
+                .setNegativeButton("Отмена", null)
+                .show());
+        content.addView(reset);
+
+        refreshLimitsUi();
+    }
+
+    private void refreshLimitsUi() {
+        if (limits == null) limits = RunLimits.load(this);
+        if (limitAgentTokensButton != null) {
+            limitAgentTokensButton.setText("Токены за run: "
+                    + number(limits.agentMaxTokens));
+            limitAgentTimeButton.setText("Время за run: "
+                    + limits.agentMaxMinutes + " мин");
+            limitAgentCostButton.setText("Стоимость за run: "
+                    + formatCost(limits.agentMaxCostUsd));
+            limitLoopButton.setText("Повторов одного вызова: "
+                    + limits.loopRepeatLimit);
+            limitChatStepsButton.setText("Шагов: " + limits.chatMaxSteps);
+            limitChatTokensButton.setText("Токенов: "
+                    + number(limits.chatMaxTokens));
+            limitChatTimeButton.setText("Время: "
+                    + limits.chatMaxMinutes + " мин");
+            limitSubagentTokensButton.setText("Токенов: "
+                    + number(limits.subagentMaxTokens));
+            limitSubagentTimeButton.setText("Время: "
+                    + limits.subagentMaxMinutes + " мин");
+            limitSubagentCostButton.setText("Стоимость: "
+                    + formatCost(limits.subagentMaxCostUsd));
+            limitSubagentLoopButton.setText("Повторов одного вызова: "
+                    + limits.subagentLoopRepeatLimit);
+            limitContextPercentButton.setText("Сжатие при: "
+                    + limits.contextCompactPercent + "% окна");
+            limitContextRecentButton.setText("Свежий хвост: "
+                    + number(limits.contextRecentTokens) + " токенов");
+        }
+    }
+
+    private void saveLimits() {
+        if (limits == null) limits = new RunLimits();
+        limits.save(this);
+        refreshLimitsUi();
+        setStatus("Лимиты сохранены");
+    }
+
+    private void showIntLimitDialog(String title, String explanation, int current,
+                                    int min, int max, IntConsumer onSave) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(20), dp(8), dp(20), 0);
+        TextInputLayout valueLayout = field("Значение");
+        TextInputEditText valueInput = input(valueLayout, null);
+        valueInput.setSingleLine(true);
+        valueInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        valueInput.setText(String.valueOf(current));
+        valueInput.setSelection(valueInput.getText() == null
+                ? 0 : valueInput.getText().length());
+        body.addView(valueLayout);
+        body.addView(muted(explanation));
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setView(body)
+                .setPositiveButton("Сохранить", null)
+                .setNegativeButton("Отмена", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String raw = valueInput.getText() == null
+                            ? "" : valueInput.getText().toString().trim();
+                    int value;
+                    try {
+                        value = Integer.parseInt(raw);
+                    } catch (Exception e) {
+                        valueLayout.setError("Введите целое число");
+                        return;
+                    }
+                    if (value < min || value > max) {
+                        valueLayout.setError("Допустимо от " + min + " до " + max);
+                        return;
+                    }
+                    valueLayout.setError(null);
+                    onSave.accept(value);
+                    saveLimits();
+                    dialog.dismiss();
+                }));
+        dialog.show();
+    }
+
+    private void showCostLimitDialog(String title, String explanation,
+                                     float current, FloatConsumer onSave) {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(20), dp(8), dp(20), 0);
+        TextInputLayout valueLayout = field("Стоимость, USD");
+        TextInputEditText valueInput = input(valueLayout, null);
+        valueInput.setSingleLine(true);
+        valueInput.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        valueInput.setText(String.format(Locale.US, "%.2f", current));
+        valueInput.setSelection(valueInput.getText() == null
+                ? 0 : valueInput.getText().length());
+        body.addView(valueLayout);
+        body.addView(muted(explanation));
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(title)
+                .setView(body)
+                .setPositiveButton("Сохранить", null)
+                .setNegativeButton("Отмена", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String raw = valueInput.getText() == null
+                            ? "" : valueInput.getText().toString().trim()
+                            .replace(',', '.');
+                    float value;
+                    try {
+                        value = Float.parseFloat(raw);
+                    } catch (Exception e) {
+                        valueLayout.setError("Введите число");
+                        return;
+                    }
+                    if (value < 0.01f || value > 100f) {
+                        valueLayout.setError("Допустимо от $0.01 до $100");
+                        return;
+                    }
+                    valueLayout.setError(null);
+                    onSave.accept(value);
+                    saveLimits();
+                    dialog.dismiss();
+                }));
+        dialog.show();
+    }
+
     private void buildThemePage(FrameLayout container) {
         LinearLayout content = newPage(container);
         content.addView(sectionTitle("Тема приложения"));
@@ -2953,6 +3281,10 @@ public class SettingsActivity extends AppCompatActivity {
             roleWriterButton.setText("Помощник writer: "
                     + roleModelLabel(AgentRoleStore.ROLE_WRITER));
         }
+        if (roleCompactionButton != null) {
+            roleCompactionButton.setText("Модель compaction: "
+                    + roleModelLabel(AgentRoleStore.ROLE_COMPACTION));
+        }
     }
 
     private String roleModelLabel(String role) {
@@ -3405,17 +3737,20 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void showRoleModelChooser(String role, ProviderStore.Provider provider,
                                       List<ProviderClient.ModelInfo> infos) {
+        boolean compaction = AgentRoleStore.ROLE_COMPACTION.equals(role);
         List<ProviderClient.ModelInfo> models = new ArrayList<>();
         for (ProviderClient.ModelInfo info : infos) {
             String type = info.type == null ? "" : info.type.toLowerCase(Locale.ROOT);
             if (!type.isEmpty() && !"chat".equals(type)) continue;
-            if (info.configKnown && !info.toolsSupported) continue;
+            if (!compaction && info.configKnown && !info.toolsSupported) continue;
             models.add(info);
         }
         if (models.isEmpty()) models.addAll(infos);
         List<String> items = new ArrayList<>();
         items.add("Как у основного агента");
-        items.add("Авто: самая дешёвая с инструментами");
+        items.add(compaction
+                ? "Авто: самая дешёвая модель"
+                : "Авто: самая дешёвая с инструментами");
         for (ProviderClient.ModelInfo info : models) {
             StringBuilder label = new StringBuilder(info.id);
             if (info.priceKnown) {
@@ -3426,27 +3761,31 @@ public class SettingsActivity extends AppCompatActivity {
         }
         items.add("Ввести вручную…");
         new MaterialAlertDialogBuilder(this)
-                .setTitle("Помощник " + role)
+                .setTitle(compaction ? "Модель compaction" : "Помощник " + role)
                 .setSingleChoiceItems(items.toArray(new String[0]), -1,
                         (dialog, which) -> {
                             dialog.dismiss();
                             if (which == 0) {
                                 AgentRoleStore.clear(this, role);
                                 updateRoleButtons();
-                                setStatus("Помощник " + role + ": как у агента");
+                                setStatus((compaction ? "Compaction" : "Помощник " + role)
+                                        + ": как у агента");
                                 return;
                             }
                             if (which == 1) {
                                 AgentRoleStore.RoleModel auto =
-                                        AgentRoleStore.automatic(provider.id, models);
+                                        AgentRoleStore.automatic(provider.id, models,
+                                                !compaction);
                                 if (auto.candidates.isEmpty()) {
-                                    toast("Нет моделей с ценой и поддержкой инструментов");
+                                    toast(compaction
+                                            ? "Нет моделей с ценой"
+                                            : "Нет моделей с ценой и поддержкой инструментов");
                                     return;
                                 }
                                 AgentRoleStore.set(this, role, auto);
                                 updateRoleButtons();
-                                setStatus("Помощник " + role + ": "
-                                        + auto.label());
+                                setStatus((compaction ? "Compaction" : "Помощник " + role)
+                                        + ": " + auto.label());
                                 return;
                             }
                             if (which < models.size() + 2) {
@@ -3454,7 +3793,8 @@ public class SettingsActivity extends AppCompatActivity {
                                 AgentRoleStore.set(this, role,
                                         AgentRoleStore.manual(provider.id, info));
                                 updateRoleButtons();
-                                setStatus("Помощник " + role + ": " + info.id);
+                                setStatus((compaction ? "Compaction" : "Помощник " + role)
+                                        + ": " + info.id);
                                 return;
                             }
                             showManualRoleModelDialog(role, provider.id);
@@ -3473,7 +3813,8 @@ public class SettingsActivity extends AppCompatActivity {
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         form.addView(layout);
         new MaterialAlertDialogBuilder(this)
-                .setTitle("Помощник " + role)
+                .setTitle(AgentRoleStore.ROLE_COMPACTION.equals(role)
+                        ? "Модель compaction" : "Помощник " + role)
                 .setView(form)
                 .setPositiveButton("Сохранить", (dialog, which) -> {
                     String value = input.getText() == null
@@ -3488,7 +3829,9 @@ public class SettingsActivity extends AppCompatActivity {
                     AgentRoleStore.set(this, role,
                             AgentRoleStore.manual(providerId, info));
                     updateRoleButtons();
-                    setStatus("Помощник " + role + ": " + value);
+                    setStatus(AgentRoleStore.ROLE_COMPACTION.equals(role)
+                            ? "Compaction: " + value
+                            : "Помощник " + role + ": " + value);
                 })
                 .setNegativeButton("Отмена", null)
                 .show();

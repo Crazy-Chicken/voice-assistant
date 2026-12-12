@@ -27,10 +27,14 @@ public class PermissionApprovalReceiver extends BroadcastReceiver {
         String requestId = intent.getStringExtra(PermissionManager.EXTRA_REQUEST_ID);
         if (requestId == null || requestId.isEmpty()) return;
 
-        boolean allow = PermissionManager.ACTION_ALLOW.equals(action)
-                || PermissionManager.ACTION_ALWAYS.equals(action);
-        boolean remember = PermissionManager.ACTION_ALWAYS.equals(action);
-        PermissionManager.resolve(requestId, allow, remember);
+        if (PermissionManager.ACTION_SESSION.equals(action)) {
+            PermissionManager.resolveForSession(requestId);
+        } else {
+            boolean allow = PermissionManager.ACTION_ALLOW.equals(action)
+                    || PermissionManager.ACTION_ALWAYS.equals(action);
+            boolean remember = PermissionManager.ACTION_ALWAYS.equals(action);
+            PermissionManager.resolve(requestId, allow, remember);
+        }
 
         int notificationId = intent.getIntExtra(
                 PermissionManager.EXTRA_NOTIFICATION_ID, 0);

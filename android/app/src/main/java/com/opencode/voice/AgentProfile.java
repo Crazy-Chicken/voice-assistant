@@ -12,12 +12,11 @@ public final class AgentProfile {
     public final String description;
     public final String systemPrompt;
     public final String model;
-    public final int steps;
     public final Set<String> allowedTools;
     public final boolean voiceAllowed;
 
     public AgentProfile(String id, String name, String mode, String description,
-                        String systemPrompt, String model, int steps,
+                        String systemPrompt, String model,
                         Set<String> allowedTools, boolean voiceAllowed) {
         this.id = id;
         this.name = name;
@@ -25,7 +24,6 @@ public final class AgentProfile {
         this.description = description == null ? "" : description;
         this.systemPrompt = systemPrompt == null ? "" : systemPrompt;
         this.model = model == null ? "" : model;
-        this.steps = steps;
         this.allowedTools = allowedTools == null ? null
                 : Collections.unmodifiableSet(new LinkedHashSet<>(allowedTools));
         this.voiceAllowed = voiceAllowed;

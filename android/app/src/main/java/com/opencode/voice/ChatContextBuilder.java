@@ -18,7 +18,6 @@ public final class ChatContextBuilder {
     private static final int SUMMARY_MESSAGES = 20;
     private static final int MAX_MESSAGE_CHARS = 8_000;
     private static final int MAX_SUMMARY_CHARS = 4_500;
-    private static final int DEFAULT_CONTEXT_LIMIT = 32_000;
     private static final int TOOL_RESERVE_TOKENS = 2_500;
 
     private ChatContextBuilder() {
@@ -60,10 +59,10 @@ public final class ChatContextBuilder {
                 return messages;
             }
 
-            int contextLimit = provider != null && provider.contextLimit > 0
-                    ? provider.contextLimit : DEFAULT_CONTEXT_LIMIT;
-            int outputLimit = provider != null && provider.outputLimit > 0
-                    ? Math.min(provider.outputLimit, 8_000) : 4_000;
+            int contextLimit = provider != null
+                    ? provider.effectiveContextLimit() : 32_000;
+            int outputLimit = provider != null
+                    ? provider.effectiveOutputLimit() : 4_000;
             int budget = Math.max(4_000, contextLimit - outputLimit - TOOL_RESERVE_TOKENS);
             int used = estimateTokens(systemText) + 500;
 

@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Agent loop: model -> tools -> observations -> model until the goal is done
- * or the step/token budget is exhausted.
+ * or the token/time/cost budget is exhausted.
  */
 public final class AgentEngine {
     public interface Listener {
@@ -38,6 +38,9 @@ public final class AgentEngine {
             java.util.Collections.synchronizedList(new ArrayList<>());
     private static final java.util.concurrent.atomic.AtomicInteger BACKGROUND_COUNT =
             new java.util.concurrent.atomic.AtomicInteger();
+    // The primary agent runs until it finishes; defaults live in RunLimits and
+    // can be changed in Settings → Лимиты. Chat and subagents keep their own
+    // separately configurable bounds.
 
     private AgentEngine() {
     }
@@ -176,21 +179,41 @@ public final class AgentEngine {
                     resume ? "Продолжаю задачу" : "Агент запущен");
             if (listener != null) listener.onRunChanged(agentRun);
         }
-        int promptTokens = 0;
-        int completionTokens = 0;
-        int totalTokens = 0;
+        int promptTokens = agent && resume ? Math.max(0, agentRun.promptTokens) : 0;
+        int completionTokens = agent && resume
+                ? Math.max(0, agentRun.completionTokens) : 0;
+        int totalTokens = agent && resume ? Math.max(0, agentRun.totalTokens) : 0;
         int toolCalls = 0;
-        int profileSteps = profile != null && profile.steps > 0
-                ? profile.steps : maxSteps;
-        int steps = agent
-                ? Math.max(1, Math.min(24, profileSteps))
-                : Math.max(1, Math.min(10, maxSteps));
+        RunLimits limits = RunLimits.load(context);
+        RunBudget agentBudget = RunBudget.agent(limits);
+        RunBudget chatBudget = RunBudget.chat(limits);
+        int chatSteps = Math.max(1, Math.min(100, limits.chatMaxSteps));
+        long runStartedAt = System.currentTimeMillis();
+        LoopGuard loopGuard = agent
+                ? new LoopGuard(agentBudget.loopRepeatLimit) : null;
+        int contextLimit = provider != null
+                ? provider.effectiveContextLimit()
+                : AgentContextBudget.DEFAULT_CONTEXT_LIMIT;
+        int outputLimit = provider != null
+                ? provider.effectiveOutputLimit()
+                : AgentContextBudget.DEFAULT_OUTPUT_LIMIT;
+        int requestContextLimit = AgentContextBudget.limitForPercent(
+                contextLimit, outputLimit, limits.contextCompactPercent);
+        int contextRecentTokens = limits.contextRecentTokens;
+        boolean contextCompactionReported = false;
+        if (agent && !resume) {
+            store.addEvent(agentRun, "limits", agentBudget.toJson().toString());
+        }
         PermissionManager permissions = agent
                 ? new PermissionManager(context, permissionPrompt,
                 agentRun, store, cancelled)
                 : new PermissionManager(context, null, null, null, cancelled);
         ToolGateway gateway = new ToolGateway(context, mcp, permissions, terminal);
         String lastText = "";
+        String lastCompactionInput = "";
+        String modelCompactionSummary = "";
+        int lastCompactionStep = -10;
+        double compactionCostUsd = 0;
 
         if (agent && resume) {
             int repaired = repairIncompleteToolCalls(messages);
@@ -205,7 +228,23 @@ public final class AgentEngine {
         }
         int baseSteps = agent ? (resume ? agentRun.steps : 0) : 0;
 
-        for (int step = 0; step < steps; step++) {
+        for (int step = 0; agent || step < chatSteps; step++) {
+            if (agent) {
+                double costUsd = totalCost(store, agentRun, provider,
+                        promptTokens, completionTokens) + compactionCostUsd;
+                if (budgetExceeded(runStartedAt, totalTokens, costUsd, agentBudget)) {
+                    return finishAgentRun(context, provider, agentRun, store, listener,
+                            messages, promptTokens, completionTokens, totalTokens,
+                            toolCalls, mcp, compactionCostUsd,
+                            "Исчерпан бюджет выполнения "
+                                    + "(токены/время/стоимость), а не лимит шагов.", true);
+                }
+            } else if (chatBudgetExceeded(chatBudget, runStartedAt, totalTokens)) {
+                return chatBudgetResult(provider, promptTokens, completionTokens,
+                        totalTokens, toolCalls, mcp,
+                        "Остановлено: исчерпан бюджет чата "
+                                + "(шаги/токены/время).");
+            }
             if (cancelled.get()) {
                 return cancelledResult(context, provider, agentRun, store, listener);
             }
@@ -217,8 +256,60 @@ public final class AgentEngine {
             }
             if (listener != null) listener.onStatus("Думаю...");
             if (listener != null) listener.onTokenReset();
+            JSONArray requestMessages = AgentContextBudget.fit(messages, tools,
+                    requestContextLimit, outputLimit,
+                    agentRun == null ? "" : joinPlan(agentRun.plan), context,
+                    contextRecentTokens);
+            int requestBudget = AgentContextBudget.budget(
+                    requestContextLimit, outputLimit);
+            if (AgentContextBudget.estimate(requestMessages, tools) > requestBudget) {
+                String overflow = "Остановлено: контекст не помещается в окно модели. "
+                        + "Изображение или история слишком большие; попроси "
+                        + "пользователя уменьшить изображение или начать новый диалог.";
+                if (agent) {
+                    return finishAgentRun(context, provider, agentRun, store, listener,
+                            messages, promptTokens, completionTokens, totalTokens,
+                            toolCalls, mcp, compactionCostUsd, overflow, false);
+                }
+                return chatBudgetResult(provider, promptTokens, completionTokens,
+                        totalTokens, toolCalls, mcp, overflow);
+            }
+            if (agent && requestMessages != messages && !contextCompactionReported) {
+                contextCompactionReported = true;
+                store.addEvent(agentRun, "status",
+                        "Контекст сокращён под лимит модели");
+            }
+            if (agent) {
+                String deterministic = AgentContextBudget.summaryText(requestMessages);
+                if (!deterministic.isEmpty()) {
+                    String transcript = AgentContextBudget.transcript(messages, 12_000);
+                    if (!transcript.isEmpty()
+                            && !transcript.equals(lastCompactionInput)
+                            && (lastCompactionInput.isEmpty()
+                            || step - lastCompactionStep >= 2)) {
+                        ProviderClient.Result compacted = CompactionService.summarize(
+                                context, provider, modelCompactionSummary,
+                                transcript, joinPlan(agentRun.plan), agentRun.goal);
+                        lastCompactionInput = transcript;
+                        lastCompactionStep = step;
+                        if (compacted != null && compacted.text != null
+                                && !compacted.text.trim().isEmpty()) {
+                            modelCompactionSummary = compacted.text.trim();
+                            totalTokens += compacted.totalTokens;
+                            compactionCostUsd += compacted.costUsd;
+                            store.addEvent(agentRun, "context",
+                                    "Сводка контекста обновлена");
+                        }
+                    }
+                    if (!modelCompactionSummary.isEmpty()
+                            && transcript.equals(lastCompactionInput)) {
+                        AgentContextBudget.replaceSummary(requestMessages,
+                                modelCompactionSummary);
+                    }
+                }
+            }
             ProviderClient.Result result = ProviderClient.chatStream(
-                    provider, messages, sessionId, temperature, tools,
+                    provider, requestMessages, sessionId, temperature, tools,
                     (attempt, attempts, reason) -> {
                         if (listener != null) {
                             listener.onStatus("Повторная попытка " + attempt + "/" + attempts + "...");
@@ -247,7 +338,7 @@ public final class AgentEngine {
                     agentRun.completionTokens = completionTokens;
                     agentRun.totalTokens = totalTokens;
                     agentRun.costUsd = totalCost(store, agentRun, provider,
-                            promptTokens, completionTokens);
+                            promptTokens, completionTokens) + compactionCostUsd;
                     result.costUsd = agentRun.costUsd;
                     agentRun.lastText = result.text;
                     agentRun.status = AgentRunStore.STATUS_DONE;
@@ -258,6 +349,23 @@ public final class AgentEngine {
                 result.attachments = takeAttachments(mcp, agentRun);
                 if (agent) AgentRunPersistence.delete(context, agentRun.id);
                 return result;
+            }
+
+            if (agent) {
+                double costUsd = totalCost(store, agentRun, provider,
+                        promptTokens, completionTokens) + compactionCostUsd;
+                if (budgetExceeded(runStartedAt, totalTokens, costUsd, agentBudget)) {
+                    return finishAgentRun(context, provider, agentRun, store, listener,
+                            messages, promptTokens, completionTokens, totalTokens,
+                            toolCalls, mcp, compactionCostUsd,
+                            "Исчерпан бюджет выполнения "
+                                    + "(токены/время/стоимость), а не лимит шагов.", true);
+                }
+            } else if (chatBudgetExceeded(chatBudget, runStartedAt, totalTokens)) {
+                return chatBudgetResult(provider, promptTokens, completionTokens,
+                        totalTokens, toolCalls, mcp,
+                        "Остановлено: исчерпан бюджет чата "
+                                + "(шаги/токены/время).");
             }
 
             JSONObject assistant = new JSONObject();
@@ -283,6 +391,40 @@ public final class AgentEngine {
                     args = new JSONObject(rawArgs.isEmpty() ? "{}" : rawArgs);
                 } catch (Exception ignored) {
                     // the tool will report the missing arguments
+                }
+
+                ToolSpec toolSpec = registry.find(name);
+                int repeatLimit = loopLimit(toolSpec, agentBudget.loopRepeatLimit);
+                if (loopGuard != null
+                        && loopGuard.observe(loopSignature(name, args), repeatLimit)) {
+                    JSONObject stoppedCall = new JSONObject();
+                    try {
+                        stoppedCall.put("role", "tool");
+                        stoppedCall.put("tool_call_id", id);
+                        stoppedCall.put("content", "TOOL_ERROR: вызов не выполнен — "
+                                + "обнаружено зацикливание.");
+                        messages.put(stoppedCall);
+                        for (int k = i + 1; k < result.toolCalls.length(); k++) {
+                            JSONObject pending = result.toolCalls.optJSONObject(k);
+                            if (pending == null) continue;
+                            String pendingId = pending.optString("id", "");
+                            if (pendingId.isEmpty()) continue;
+                            JSONObject pendingResult = new JSONObject();
+                            pendingResult.put("role", "tool");
+                            pendingResult.put("tool_call_id", pendingId);
+                            pendingResult.put("content", "TOOL_ERROR: вызов не выполнен — "
+                                    + "run остановлен после обнаружения зацикливания.");
+                            messages.put(pendingResult);
+                        }
+                    } catch (Exception ignored) {
+                        // the summary will still use the existing messages
+                    }
+                    return finishAgentRun(context, provider, agentRun, store, listener,
+                            messages, promptTokens, completionTokens, totalTokens,
+                            toolCalls, mcp, compactionCostUsd,
+                            "Обнаружено зацикливание — вызов "
+                                    + name + " запрошен " + repeatLimit
+                                    + " раза подряд.", true);
                 }
 
                 if (agent && internalAllowed(profile, "agent_update_plan")
@@ -330,11 +472,13 @@ public final class AgentEngine {
                     output = askUserQuestion(context, agentRun, store, args,
                             permissionPrompt, cancelled);
                 } else {
-                    ToolSpec spec = registry.find(name);
-                    if (spec == null) {
+                    if (toolSpec == null) {
                         output = "TOOL_ERROR: инструмент \"" + name + "\" не найден";
                     } else {
-                        output = gateway.execute(spec, args).text;
+                        output = gateway.execute(toolSpec, args,
+                                runStartedAt + (agent
+                                        ? agentBudget.maxMs
+                                        : chatBudget.maxMs)).text;
                     }
                 }
                 if (agent) {
@@ -401,18 +545,6 @@ public final class AgentEngine {
             }
         }
 
-        if (agent) {
-            agentRun.promptTokens = promptTokens;
-            agentRun.completionTokens = completionTokens;
-            agentRun.totalTokens = totalTokens;
-            agentRun.lastText = lastText;
-            agentRun.status = AgentRunStore.STATUS_FAILED;
-            agentRun.error = "Закончился лимит шагов";
-            agentRun.resumable = false;
-            store.addEvent(agentRun, "error", "Закончился лимит шагов");
-            AgentRunPersistence.delete(context, agentRun.id);
-            if (listener != null) listener.onRunChanged(agentRun);
-        }
         ProviderClient.Result result = new ProviderClient.Result();
         result.text = lastText.isEmpty()
                 ? "Не удалось завершить запрос за отведённое число шагов."
@@ -498,6 +630,173 @@ public final class AgentEngine {
             if (listener != null) listener.onRunChanged(run);
         }
         return result;
+    }
+
+    private static ProviderClient.Result finishAgentRun(Context context,
+                                                        ProviderStore.Provider provider,
+                                                        AgentRunStore.Run run,
+                                                        AgentRunStore store,
+                                                        Listener listener,
+                                                        JSONArray messages,
+                                                        int promptTokens,
+                                                        int completionTokens,
+                                                        int totalTokens,
+                                                        int toolCalls,
+                                                        McpManager mcp,
+                                                        double compactionCostUsd,
+                                                        String reason,
+                                                        boolean summarize) {
+        ProviderClient.Result summary = summarize
+                ? summarizeAgentRun(context, provider, run, messages, reason) : null;
+        String text = summary != null && summary.text != null
+                && !summary.text.trim().isEmpty()
+                ? summary.text.trim() : reason;
+        int finalPrompt = promptTokens + (summary == null ? 0 : summary.promptTokens);
+        int finalCompletion = completionTokens
+                + (summary == null ? 0 : summary.completionTokens);
+        int finalTotal = totalTokens + (summary == null ? 0 : summary.totalTokens);
+        ProviderClient.Result result = new ProviderClient.Result();
+        result.text = text;
+        result.model = ProviderClient.apiModel(provider);
+        result.promptTokens = finalPrompt;
+        result.completionTokens = finalCompletion;
+        result.totalTokens = finalTotal;
+        result.toolCallsCount = toolCalls;
+        result.costUsd = summary == null ? 0 : summary.costUsd;
+        result.attachments = takeAttachments(mcp, run);
+        if (run != null && store != null) {
+            run.promptTokens = finalPrompt;
+            run.completionTokens = finalCompletion;
+            run.totalTokens = finalTotal;
+            run.costUsd = totalCost(store, run, provider,
+                    finalPrompt, finalCompletion) + compactionCostUsd;
+            result.costUsd = run.costUsd;
+            run.lastText = text;
+            run.status = AgentRunStore.STATUS_FAILED;
+            run.error = reason;
+            run.resumable = false;
+            store.addEvent(run, "error", reason);
+            if (!text.equals(reason)) store.addEvent(run, "assistant", text);
+            AgentRunPersistence.delete(context, run.id);
+            if (listener != null) listener.onRunChanged(run);
+        }
+        return result;
+    }
+
+    /**
+     * One final model turn without tools: the model gets a chance to explain
+     * what was completed and what remains after a budget stop. Failure of this
+     * turn must not hide the budget reason.
+     */
+    private static ProviderClient.Result summarizeAgentRun(Context context,
+                                                           ProviderStore.Provider provider,
+                                                           AgentRunStore.Run run,
+                                                           JSONArray messages,
+                                                           String reason) {
+        if (provider == null || run == null || messages == null) return null;
+        try {
+            JSONArray fitted = AgentContextBudget.fit(messages, new JSONArray(),
+                    provider.effectiveContextLimit(), provider.effectiveOutputLimit(),
+                    joinPlan(run.plan), context);
+            JSONArray request = new JSONArray(fitted.toString());
+            JSONObject user = new JSONObject();
+            user.put("role", "user");
+            user.put("content", "Выполнение остановлено: " + reason + ". "
+                    + "Сформулируй краткий итог: что уже сделано, что осталось, "
+                    + "какие файлы/артефакты получены и какой следующий шаг. "
+                    + "Не вызывай инструменты.");
+            request.put(user);
+            ProviderClient.Result result = ProviderClient.chat(provider, request,
+                    run.sessionId, 0.2f, new JSONArray(), null);
+            if (result == null || result.text == null
+                    || result.text.trim().isEmpty()) {
+                return null;
+            }
+            result.text = result.text.trim();
+            if (result.text.length() > 6_000) {
+                result.text = result.text.substring(0, 6_000) + "…";
+            }
+            return result;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static ProviderClient.Result chatBudgetResult(ProviderStore.Provider provider,
+                                                          int promptTokens,
+                                                          int completionTokens,
+                                                          int totalTokens,
+                                                          int toolCalls,
+                                                          McpManager mcp,
+                                                          String message) {
+        ProviderClient.Result result = new ProviderClient.Result();
+        result.text = message;
+        result.model = ProviderClient.apiModel(provider);
+        result.promptTokens = promptTokens;
+        result.completionTokens = completionTokens;
+        result.totalTokens = totalTokens;
+        result.toolCallsCount = toolCalls;
+        result.attachments = takeAttachments(mcp, null);
+        return result;
+    }
+
+    private static boolean budgetExceeded(long startedAt, int totalTokens,
+                                          double costUsd, RunBudget budget) {
+        return budget.exceeded(startedAt, totalTokens, costUsd);
+    }
+
+    private static boolean chatBudgetExceeded(RunBudget budget, long startedAt,
+                                              int totalTokens) {
+        return budget.exceeded(startedAt, totalTokens, 0);
+    }
+
+    static final class LoopGuard {
+        private static final int WINDOW_FACTOR = 3;
+        private final int defaultLimit;
+        private final java.util.ArrayDeque<String> recent =
+                new java.util.ArrayDeque<>();
+        private int repeats;
+
+        LoopGuard(int limit) {
+            this.defaultLimit = Math.max(2, limit);
+        }
+
+        boolean observe(String signature) {
+            return observe(signature, defaultLimit);
+        }
+
+        boolean observe(String signature, int limit) {
+            int effective = Math.max(2, limit);
+            String current = signature == null ? "" : signature;
+            recent.addLast(current);
+            while (recent.size() > effective * WINDOW_FACTOR) {
+                recent.removeFirst();
+            }
+            repeats = 0;
+            for (String item : recent) {
+                if (item.equals(current)) repeats++;
+            }
+            return repeats >= effective;
+        }
+    }
+
+    private static String loopSignature(String name, JSONObject args) {
+        try {
+            JSONObject normalized = new JSONObject(
+                    args == null ? "{}" : args.toString());
+            normalized.remove("description");
+            normalized.remove("reason");
+            return name + "\u0000" + normalized;
+        } catch (Exception ignored) {
+            return name + "\u0000" + (args == null ? "{}" : args.toString());
+        }
+    }
+
+    private static int loopLimit(ToolSpec spec, int configured) {
+        if (spec != null && spec.idempotent) {
+            return Math.min(10, configured + 2);
+        }
+        return configured;
     }
 
     private static void addAgentTools(JSONArray tools, AgentProfile profile) throws Exception {
@@ -1127,25 +1426,41 @@ public final class AgentEngine {
         messages.put(user);
 
         String lastText = "";
-        int maxSteps = profile.steps > 0 ? profile.steps : 8;
+        RunLimits limits = RunLimits.load(context);
+        RunBudget budget = RunBudget.subagent(limits);
+        LoopGuard loopGuard = new LoopGuard(budget.loopRepeatLimit);
+        long startedAt = System.currentTimeMillis();
+        int step = 0;
+        int requestContextLimit = AgentContextBudget.limitForPercent(
+                provider.effectiveContextLimit(),
+                provider.effectiveOutputLimit(),
+                limits.contextCompactPercent);
+        store.addEvent(child, "limits", budget.toJson().toString());
         AgentRunPersistence.save(context, child, messages, provider,
-                temperature, maxSteps);
-        long deadline = System.currentTimeMillis() + 240_000L;
-        for (int step = 0; step < maxSteps; step++) {
+                temperature, 0);
+        while (true) {
             if (cancelled != null && cancelled.get()) return "Задача отменена.";
-            if (System.currentTimeMillis() > deadline) {
-                throw new IllegalStateException("Достигнут лимит времени subagent (4 мин)");
+            String budgetReason = subagentBudgetReason(budget, startedAt, child);
+            if (!budgetReason.isEmpty()) {
+                throw new IllegalStateException(budgetReason);
             }
-            if (child.totalTokens > 180_000) {
-                throw new IllegalStateException("Достигнут лимит токенов subagent");
-            }
-            child.steps = step + 1;
+            child.steps = ++step;
             child.resumable = true;
             store.update(child);
             AgentRunPersistence.save(context, child, messages, provider,
-                    temperature, maxSteps);
+                    temperature, 0);
+            JSONArray requestMessages = AgentContextBudget.fit(messages, tools,
+                    requestContextLimit,
+                    provider.effectiveOutputLimit(), "", context,
+                    limits.contextRecentTokens);
+            int requestBudget = AgentContextBudget.budget(
+                    requestContextLimit, provider.effectiveOutputLimit());
+            if (AgentContextBudget.estimate(requestMessages, tools) > requestBudget) {
+                throw new IllegalStateException("Контекст subagent не помещается "
+                        + "в окно модели; уменьши изображение или сократи контекст");
+            }
             ProviderClient.Result result = ProviderClient.chat(
-                    provider, messages, sessionId, temperature, tools, null);
+                    provider, requestMessages, sessionId, temperature, tools, null);
             child.promptTokens += result.promptTokens;
             child.completionTokens += result.completionTokens;
             child.totalTokens += result.totalTokens;
@@ -1156,6 +1471,10 @@ public final class AgentEngine {
             }
             if (result.toolCallsCount == 0 || result.toolCalls == null) {
                 return lastText.isEmpty() ? "Subagent не вернул текст." : lastText;
+            }
+            budgetReason = subagentBudgetReason(budget, startedAt, child);
+            if (!budgetReason.isEmpty()) {
+                throw new IllegalStateException(budgetReason);
             }
             JSONObject assistant = new JSONObject();
             assistant.put("role", "assistant");
@@ -1179,13 +1498,20 @@ public final class AgentEngine {
                 } catch (Exception ignored) {
                     // tool will report bad args
                 }
+                ToolSpec spec = registry.find(name);
+                int repeatLimit = loopLimit(spec, budget.loopRepeatLimit);
+                if (loopGuard.observe(loopSignature(name, args), repeatLimit)) {
+                    throw new IllegalStateException("Обнаружено зацикливание — вызов "
+                            + name + " запрошен " + repeatLimit
+                            + " раза подряд.");
+                }
                 store.addEvent(child, "tool", name);
                 long toolStartedAt = System.currentTimeMillis();
                 long toolCallId = store.beginToolCall(child, name, args, toolStartedAt);
-                ToolSpec spec = registry.find(name);
                 String output = spec == null
                         ? "TOOL_ERROR: инструмент \"" + name + "\" не найден"
-                        : gateway.execute(spec, args).text;
+                        : gateway.execute(spec, args,
+                        startedAt + budget.maxMs).text;
                 String toolStatus = output.startsWith("TOOL_ERROR")
                         ? (output.contains("пользователь запретил") ? "denied" : "error")
                         : "ok";
@@ -1205,16 +1531,31 @@ public final class AgentEngine {
                 toolMessage.put("content", output);
                 messages.put(toolMessage);
                 AgentRunPersistence.save(context, child, messages, provider,
-                        temperature, maxSteps);
+                        temperature, 0);
                 mcp.takeAttachments();
             }
             appendVisionImages(messages, mcp.takeVisionImages());
             AgentRunPersistence.save(context, child, messages, provider,
-                    temperature, maxSteps);
+                    temperature, 0);
         }
-        return lastText.isEmpty()
-                ? "Subagent не успел завершить задачу за " + maxSteps + " шагов."
-                : lastText;
+    }
+
+    private static String subagentBudgetReason(RunBudget budget, long startedAt,
+                                               AgentRunStore.Run child) {
+        if (System.currentTimeMillis() - startedAt > budget.maxMs) {
+            return "Достигнут лимит времени subagent ("
+                    + (budget.maxMs / 60_000L) + " мин)";
+        }
+        if (child.totalTokens > budget.maxTokens) {
+            return "Достигнут лимит токенов subagent ("
+                    + budget.maxTokens + ")";
+        }
+        if (budget.maxCostUsd > 0 && child.costUsd > budget.maxCostUsd) {
+            return "Достигнут лимит стоимости subagent ("
+                    + String.format(java.util.Locale.US, "$%.2f",
+                    budget.maxCostUsd) + ")";
+        }
+        return "";
     }
 
     private static JSONArray filterTools(JSONArray tools, java.util.Set<String> allowed) {

@@ -55,6 +55,16 @@ public class ProviderStore {
             return temperature >= 0f ? temperature : fallback;
         }
 
+        /** Context window used for request assembly when the catalog has no limit. */
+        public int effectiveContextLimit() {
+            return contextLimit > 0 ? contextLimit : 32_000;
+        }
+
+        /** Output cap reserved in the context budget and sent as max_tokens. */
+        public int effectiveOutputLimit() {
+            return outputLimit > 0 ? Math.min(outputLimit, 8_000) : 4_000;
+        }
+
         public double estimateCost(long promptTokens, long completionTokens) {
             if (!priceKnown) return 0;
             return promptTokens / 1_000_000.0 * inputPrice

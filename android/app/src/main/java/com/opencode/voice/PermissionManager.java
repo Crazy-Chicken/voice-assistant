@@ -35,6 +35,7 @@ public final class PermissionManager {
 
     public static final String ACTION_ALLOW = "com.opencode.voice.permission.ALLOW";
     public static final String ACTION_ALWAYS = "com.opencode.voice.permission.ALWAYS";
+    public static final String ACTION_SESSION = "com.opencode.voice.permission.SESSION";
     public static final String ACTION_DENY = "com.opencode.voice.permission.DENY";
     public static final String EXTRA_REQUEST_ID = "request_id";
     public static final String EXTRA_NOTIFICATION_ID = "notification_id";
@@ -124,6 +125,12 @@ public final class PermissionManager {
         if (id == null) return;
         Callback callback = PENDING.remove(id);
         if (callback != null) callback.resolve(allow, remember);
+    }
+
+    public static void resolveForSession(String id) {
+        if (id == null) return;
+        Callback callback = PENDING.remove(id);
+        if (callback != null) callback.resolveForSession();
     }
 
     public static int grantCount(Context context) {
