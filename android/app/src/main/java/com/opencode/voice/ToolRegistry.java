@@ -128,20 +128,20 @@ public final class ToolRegistry {
                     "Терминал (shell)",
                     "Выполнить shell-скрипт через Shizuku в UID 2000 (shell, не root). "
                             + "Можно передавать многострочный скрипт и цепочки: `;`, `&&`, "
-                            + "`||`, пайпы, redirects, подстановки и циклы. Пример: "
-                            + "`am start -n pkg/.MainActivity; sleep 3; "
-                            + "uiautomator dump /sdcard/ui.xml >/dev/null; "
-                            + "grep -o 'text=\"[^\"]*\"' /sdcard/ui.xml`. Умеет почти всё, "
+                            + "`||`, пайпы, redirects, подстановки и циклы. Умеет почти всё, "
                             + "что доступно shell UID 2000: am, pm, cmd, settings, dumpsys, "
-                            + "input tap/swipe/text/keyevent, uiautomator dump, screencap, "
-                            + "файлы, пакеты, сеть, настройки. Ограничения: нет root, "
+                            + "input tap/swipe/keyevent, uiautomator dump, screencap, файлы, "
+                            + "пакеты, сеть, настройки. Для UI-автоматизации открывай "
+                            + "приложение через `am start`, нажимай через `input tap`, "
+                            + "состояние экрана снимай через device_ui_dump; объединяй "
+                            + "действие и проверку в одной команде. Кириллицу и любой "
+                            + "Unicode вводи через device_input_text; `input text` годится "
+                            + "только для латиницы и цифр. Скриншот в рабочую папку: "
+                            + "`screencap -p \"$PWD/shot.png\"`, затем device_file_read с "
+                            + "file:// URI (без device_file_search). Ограничения: нет root, "
                             + "su/sudo запрещены, нет интерактивного TTY, часть системных "
-                            + "API недоступна, вывод ограничен. input text надёжно работает "
-                            + "для латиницы и цифр, кириллица может не вводиться. Для "
-                            + "UI-автоматизации объединяй действие и проверку в одной команде; "
-                            + "текстовый uiautomator dump предпочтительнее скриншота. Доступ "
-                            + "регулируется permission-политикой: destructive-команды требуют "
-                            + "подтверждения. Возвращает exit code, stdout, stderr и cwd.",
+                            + "API недоступна, вывод ограничен. Возвращает exit code, "
+                            + "stdout, stderr и cwd.",
                     schema,
                     "terminal.exec",
                     PermissionManager.RISK_DESTRUCTIVE,
@@ -150,6 +150,62 @@ public final class ToolRegistry {
                     false,
                     150_000L,
                     40_000));
+
+            JSONObject uiSchema = new JSONObject();
+            uiSchema.put("type", "object");
+            uiSchema.put("properties", new JSONObject());
+            registry.specs.put("device_ui_dump", new ToolSpec(
+                    "device_ui_dump",
+                    "UI-элементы экрана",
+                    "Снять компактный снимок текущего экрана через uiautomator: "
+                            + "видимые тексты, content-desc, поля ввода, bounds и готовую "
+                            + "точку tap=X,Y. Используй для навигации и проверки UI вместо "
+                            + "скриншотов и ручного разбора XML. Нажимай через terminal_exec "
+                            + "`input tap X Y` по tap=X,Y (для clickable точка выбрана вне "
+                            + "перекрывающих полей ввода); прокручивай через `input swipe`. "
+                            + "Если приложение не отдаёт текст элементов (например, список "
+                            + "чатов Telegram), сними ОДИН скриншот в рабочую папку "
+                            + "(`screencap -p \"$PWD/shot.png\"`) и прочитай его через "
+                            + "device_file_read с file:// URI; не делай повторные скриншоты "
+                            + "одного и того же экрана. Строки таких списков приходят в "
+                            + "UI-дамп как item#1…item#N сверху вниз: сопоставь строку со "
+                            + "скриншотом и нажимай по tap нужного item#N, не угадывая "
+                            + "координаты по картинке.",
+                    uiSchema,
+                    "terminal.exec",
+                    PermissionManager.RISK_CONFIRM,
+                    "terminal",
+                    true,
+                    true,
+                    20_000L,
+                    14_000));
+
+            JSONObject textProperties = new JSONObject();
+            JSONObject text = new JSONObject();
+            text.put("type", "string");
+            text.put("description", "Текст для ввода в активное поле; поддерживает кириллицу и Unicode.");
+            textProperties.put("text", text);
+            JSONObject textSchema = new JSONObject();
+            textSchema.put("type", "object");
+            textSchema.put("properties", textProperties);
+            textSchema.put("required", new JSONArray().put("text"));
+            registry.specs.put("device_input_text", new ToolSpec(
+                    "device_input_text",
+                    "Ввод текста",
+                    "Ввести произвольный текст (включая кириллицу и эмодзи) в текущее "
+                            + "сфокусированное поле ввода. Сначала нажми на поле через "
+                            + "terminal_exec `input tap X Y`; затем вызови этот инструмент. "
+                            + "Встроенная клавиатура приложения включается на время ввода, "
+                            + "после чего возвращается прежняя. Сообщение не отправляет — "
+                            + "нажми кнопку отправки отдельно.",
+                    textSchema,
+                    "terminal.exec",
+                    PermissionManager.RISK_CONFIRM,
+                    "terminal",
+                    true,
+                    false,
+                    20_000L,
+                    2_000));
         } catch (Exception ignored) {
             // optional tool
         }

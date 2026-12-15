@@ -170,7 +170,7 @@ public final class AgentEngine {
             if (!resume) {
                 appendAgentInstructions(messages, "plan".equals(agentRun.mode),
                         agentRun.goal, profile == null ? "" : profile.systemPrompt,
-                        policy.hint);
+                        policy.hint, terminalProfile);
             }
             agentRun.status = resume ? AgentRunStore.STATUS_RUNNING
                     : AgentRunStore.STATUS_PLANNING;
@@ -251,8 +251,6 @@ public final class AgentEngine {
             if (agent) {
                 agentRun.steps = baseSteps + step + 1;
                 store.update(agentRun);
-                AgentRunPersistence.save(context, agentRun, messages, provider,
-                        temperature, maxSteps);
             }
             if (listener != null) listener.onStatus("Думаю...");
             if (listener != null) listener.onTokenReset();
@@ -440,6 +438,8 @@ public final class AgentEngine {
                     toolMessage.put("tool_call_id", id);
                     toolMessage.put("content", "План сохранён: " + joinPlan(plan));
                     messages.put(toolMessage);
+                    AgentRunPersistence.save(context, agentRun, messages, provider,
+                            temperature, maxSteps);
                     continue;
                 }
                 if (listener != null) listener.onStatus("Использую инструмент: " + name);
@@ -794,7 +794,7 @@ public final class AgentEngine {
 
     private static int loopLimit(ToolSpec spec, int configured) {
         if (spec != null && spec.idempotent) {
-            return Math.min(10, configured + 2);
+            return Math.min(20, Math.max(configured + 2, configured * 5));
         }
         return configured;
     }
@@ -963,7 +963,8 @@ public final class AgentEngine {
 
     private static void appendAgentInstructions(JSONArray messages, boolean planMode,
                                                 String goal, String profilePrompt,
-                                                String policyHint) {
+                                                String policyHint,
+                                                boolean terminalTools) {
         if (messages == null || messages.length() == 0) return;
         JSONObject first = messages.optJSONObject(0);
         if (first == null || !"system".equals(first.optString("role", ""))) return;
@@ -985,8 +986,28 @@ public final class AgentEngine {
             String profileText = profilePrompt == null || profilePrompt.trim().isEmpty()
                     ? "" : "\n\n[ПРОФИЛЬ]\n" + profilePrompt.trim();
             String toolPolicyText = policyHint == null ? "" : policyHint;
+            String screenToolsText = terminalTools
+                    ? "\n\n[ЭКРАН И ВВОД]\nДля действий в других приложениях "
+                    + "используй terminal_exec (`am start`, `input tap`, `input swipe`, "
+                    + "`input keyevent`). Состояние экрана снимай через device_ui_dump: "
+                    + "он возвращает тексты, content-desc, bounds и точку tap=X,Y для "
+                    + "нажатия без скриншотов и ручного разбора XML. Для ввода кириллицы или любого текста нажми "
+                    + "на поле и вызови device_input_text; `input text` годится только для "
+                    + "латиницы и цифр. Скриншот нужен только если текста недостаточно: "
+                    + "сохрани его в рабочую папку терминала `screencap -p \"$PWD/shot.png\"` "
+                    + "и передай file:// URI в device_file_read, не ищи через "
+                    + "device_file_search. Если device_ui_dump не показывает текст "
+                    + "элементов (например, список чатов Telegram), достаточно одного "
+                    + "скриншота на экран; строки списка видны в дампе как item#1…item#N "
+                    + "сверху вниз — сопоставь с скриншотом и используй tap из нужного "
+                    + "item#N, не угадывая координаты по картинке. Если несколько чатов с "
+                    + "одинаковым именем, выбирай тот, что в нужной папке/разделе. Не делай "
+                    + "скриншоты экранов, где нужные элементы уже есть в device_ui_dump, и "
+                    + "не повторяй скриншоты без изменения экрана. Объединяй связанные "
+                    + "shell-действия и проверку в одной команде, не делай лишних шагов."
+                    : "";
             first.put("content", base + profileText + "\n\n[РЕЖИМ АГЕНТА]\n" + mode + task
-                    + toolPolicyText
+                    + toolPolicyText + screenToolsText
                     + "\n\nДля сложной задачи можешь сначала вызвать agent_update_plan "
                     + "с коротким планом из 2–7 шагов; для простой задачи план не обязателен. "
                     + "Затем выполняй шаги инструментами, проверяй результаты "

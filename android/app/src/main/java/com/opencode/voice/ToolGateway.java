@@ -52,7 +52,7 @@ public final class ToolGateway {
             return ToolResult.error("TOOL_ERROR: бюджет времени исчерпан "
                     + "до запуска инструмента");
         }
-        if ("terminal_exec".equals(spec.name) && terminal != null
+        if (isTerminalTool(spec.name) && terminal != null
                 && !terminal.canUse()) {
             return ToolResult.error("TOOL_ERROR: терминал не готов: "
                     + terminal.statusText()
@@ -101,6 +101,12 @@ public final class ToolGateway {
                         arguments.optString("cwd", ""),
                         (int) terminalTimeoutMs);
             }
+            if ("device_ui_dump".equals(spec.name)) {
+                return DeviceUiTools.dumpUi(context, terminal);
+            }
+            if ("device_input_text".equals(spec.name)) {
+                return DeviceUiTools.inputText(context, terminal, arguments);
+            }
             return "artifact_read".equals(spec.name)
                     ? ArtifactStore.read(context, arguments)
                     : mcp.callTool(spec.name, arguments);
@@ -138,5 +144,11 @@ public final class ToolGateway {
             return ToolResult.truncated(head + "\n...[обрезано]");
         }
         return ToolResult.ok(output);
+    }
+
+    private static boolean isTerminalTool(String name) {
+        return "terminal_exec".equals(name)
+                || "device_ui_dump".equals(name)
+                || "device_input_text".equals(name);
     }
 }

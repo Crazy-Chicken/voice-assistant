@@ -253,10 +253,14 @@ public class McpManager {
                     addTool(tools, server, "device_file_read",
                             "Прочитать текст, DOCX, XLSX, PPTX, PDF, ODT/ODS/ODP, RTF, HTML "
                                     + "или передать изображение vision-модели по URI из "
-                                    + "device_file_search. Для видео используй device_video_analyze. "
+                                    + "device_file_search либо по file:// URI из рабочей папки "
+                                    + "терминала (например скриншот `screencap -p \"$PWD/shot.png\"`). "
+                                    + "Для видео используй device_video_analyze. "
                                     + "Изображения по умолчанию передаются без сжатия; resize=true "
                                     + "используй только если пользователь прямо попросил уменьшить/сжать.",
-                            schema("uri", "string", "content:// URI файла", true,
+                            schema("uri", "string",
+                                            "content:// URI файла или file:// URI внутри рабочей папки терминала",
+                                            true,
                                     "resize", "boolean",
                                     "Уменьшить изображение перед передачей; только по прямой просьбе пользователя", false));
                     toolRefs.put("device_file_read",
@@ -795,10 +799,14 @@ public class McpManager {
             return out.toString();
         }
         if ("device_file_read".equals(ref.remoteName)) {
-            String uri = FileTools.normalizeMediaUri(args.optString("uri", "").trim());
-            if (uri.isEmpty()) return "TOOL_ERROR: укажите uri";
-            String mime = context.getContentResolver().getType(android.net.Uri.parse(uri));
-            if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("image/")) {
+            String rawUri = args.optString("uri", "").trim();
+            if (rawUri.isEmpty()) return "TOOL_ERROR: укажите uri";
+            if (!FileTools.isAllowedDeviceFileUri(context, rawUri)) {
+                return "TOOL_ERROR: file:// разрешён только для рабочей папки терминала";
+            }
+            String uri = FileTools.normalizeMediaUri(rawUri);
+            String mime = FileTools.mimeOf(context, uri);
+            if (mime.toLowerCase(Locale.ROOT).startsWith("image/")) {
                 VisionAttachment image = FileTools.readImage(context, uri,
                         args.optBoolean("resize", false));
                 visionImages.add(image);
@@ -819,7 +827,7 @@ public class McpManager {
                 note.append(").");
                 return note.toString();
             }
-            if (mime != null && mime.toLowerCase(Locale.ROOT).startsWith("video/")) {
+            if (mime.toLowerCase(Locale.ROOT).startsWith("video/")) {
                 return "Это видеофайл. Содержимое видео не читается как текст. "
                         + "Вызови device_video_analyze с uri=" + uri
                         + ", чтобы извлечь кадры и распознать речь.";

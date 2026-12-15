@@ -253,24 +253,75 @@ public final class TerminalManager {
         return manualActive;
     }
 
+    /** Structured result of an agent shell command. */
+    public static final class ShellResult {
+        public final int exitCode;
+        public final int durationMs;
+        public final boolean truncated;
+        public final String cwd;
+        public final String stdout;
+        public final String stderr;
+        public final String error;
+
+        ShellResult(int exitCode, int durationMs, boolean truncated, String cwd,
+                    String stdout, String stderr, String error) {
+            this.exitCode = exitCode;
+            this.durationMs = durationMs;
+            this.truncated = truncated;
+            this.cwd = cwd == null ? "" : cwd;
+            this.stdout = stdout == null ? "" : stdout;
+            this.stderr = stderr == null ? "" : stderr;
+            this.error = error == null ? "" : error;
+        }
+
+        static ShellResult error(String message) {
+            return new ShellResult(-1, 0, false, "", "", "",
+                    message == null || message.isEmpty() ? "Ошибка терминала" : message);
+        }
+
+        public boolean completed() {
+            return error.isEmpty();
+        }
+
+        public boolean ok() {
+            return error.isEmpty() && exitCode == 0;
+        }
+
+        public String render() {
+            if (!error.isEmpty()) return "TOOL_ERROR: " + error;
+            StringBuilder out = new StringBuilder();
+            out.append("exitCode=").append(exitCode).append('\n');
+            out.append("durationMs=").append(durationMs).append('\n');
+            if (!cwd.isEmpty()) out.append("cwd=").append(cwd).append('\n');
+            if (truncated) out.append("truncated=true\n");
+            if (!stdout.isEmpty()) {
+                out.append("\nstdout:\n").append(stdout);
+            }
+            if (!stderr.isEmpty()) {
+                out.append("\nstderr:\n").append(stderr);
+            }
+            return out.toString();
+        }
+    }
+
     /**
-     * Blocking one-shot used by ToolGateway. Never call on the main thread.
-     * Returns a model-facing text result; infrastructure failures use TOOL_ERROR.
+     * Blocking shell execution used by ToolGateway and terminal-backed device
+     * tools. Never call on the main thread.
      */
-    public String runAgentBlocking(String command, String cwd, int timeoutMs) {
-        if (!isEnabled()) return "TOOL_ERROR: терминал выключен";
+    public ShellResult runAgentShell(String command, String cwd, int timeoutMs) {
+        if (!isEnabled()) return ShellResult.error("терминал выключен");
         if (isRootCommand(command)) {
-            return "TOOL_ERROR: root-команды запрещены, разрешён только UID shell";
+            return ShellResult.error("root-команды запрещены, разрешён только UID shell");
         }
         if (manualActive) {
-            return "TOOL_ERROR: закрой ручной терминал перед запуском команды агента";
+            return ShellResult.error("закрой ручной терминал перед запуском команды агента");
         }
         Status state = status();
-        if (state != Status.READY) return "TOOL_ERROR: " + statusText();
+        if (state != Status.READY) return ShellResult.error(statusText());
         synchronized (agentLock) {
-            if (agentRunning) return "TOOL_ERROR: терминал уже выполняет команду";
+            if (agentRunning) return ShellResult.error("терминал уже выполняет команду");
             if (manualActive) {
-                return "TOOL_ERROR: закрой ручной терминал перед запуском команды агента";
+                return ShellResult.error("закрой ручной терминал перед запуском команды агента");
             }
             agentRunning = true;
             try {
@@ -279,7 +330,8 @@ public final class TerminalManager {
                         ? workspacePath() : cwd.trim();
                 if (!agentShellActive) {
                     if (!backend.bind()) {
-                        return "TOOL_ERROR: не удалось подключиться к Shizuku UserService";
+                        return ShellResult.error(
+                                "не удалось подключиться к Shizuku UserService");
                     }
                     backend.startAgentSession(target, new CommandCollector());
                     agentShellActive = true;
@@ -290,21 +342,27 @@ public final class TerminalManager {
                 if (!completed) {
                     backend.cancelAgent();
                     closeAgentShellLocked();
-                    return "TOOL_ERROR: команда не завершилась за "
-                            + (timeout / 1000) + " с";
+                    return ShellResult.error("команда не завершилась за "
+                            + (timeout / 1000) + " с");
                 }
-                String rendered = collector.render();
-                if (rendered.startsWith("TOOL_ERROR")) {
-                    closeAgentShellLocked();
-                }
-                return rendered;
+                ShellResult result = collector.toResult();
+                if (!result.error.isEmpty()) closeAgentShellLocked();
+                return result;
             } catch (Throwable error) {
-                return "TOOL_ERROR: " + (error.getMessage() == null
+                return ShellResult.error(error.getMessage() == null
                         ? error.toString() : error.getMessage());
             } finally {
                 agentRunning = false;
             }
         }
+    }
+
+    /**
+     * Blocking one-shot used by ToolGateway. Never call on the main thread.
+     * Returns a model-facing text result; infrastructure failures use TOOL_ERROR.
+     */
+    public String runAgentBlocking(String command, String cwd, int timeoutMs) {
+        return runAgentShell(command, cwd, timeoutMs).render();
     }
 
     /** Closes the per-run agent shell; safe to call for Chat/no-op runs. */
@@ -463,15 +521,7 @@ public final class TerminalManager {
             }
         }
 
-        String render() {
-            if (!error.isEmpty()) {
-                return "TOOL_ERROR: " + error;
-            }
-            StringBuilder out = new StringBuilder();
-            out.append("exitCode=").append(exitCode).append('\n');
-            out.append("durationMs=").append(durationMs).append('\n');
-            if (!cwd.isEmpty()) out.append("cwd=").append(cwd).append('\n');
-            if (truncated) out.append("truncated=true\n");
+        ShellResult toResult() {
             String stdoutText;
             String stderrText;
             synchronized (stdout) {
@@ -480,13 +530,8 @@ public final class TerminalManager {
             synchronized (stderr) {
                 stderrText = stderr.toString();
             }
-            if (!stdoutText.isEmpty()) {
-                out.append("\nstdout:\n").append(stdoutText);
-            }
-            if (!stderrText.isEmpty()) {
-                out.append("\nstderr:\n").append(stderrText);
-            }
-            return out.toString();
+            return new ShellResult(exitCode, durationMs, truncated, cwd,
+                    stdoutText, stderrText, error);
         }
     }
 }

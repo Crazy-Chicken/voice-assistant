@@ -38,6 +38,9 @@ public final class ToolCatalog {
             case "device_file_restore":
             case "terminal_exec":
                 return PermissionManager.RISK_DESTRUCTIVE;
+            case "device_ui_dump":
+            case "device_input_text":
+                return PermissionManager.RISK_CONFIRM;
             default:
                 return PermissionManager.RISK_CONFIRM;
         }
@@ -80,7 +83,9 @@ public final class ToolCatalog {
             case "device_current_time":
             case "device_snapshot": return "device.status";
             case "device_add_calendar_event": return "device.calendar";
-            case "terminal_exec": return "terminal.exec";
+            case "terminal_exec":
+            case "device_ui_dump":
+            case "device_input_text": return "terminal.exec";
             default: return name;
         }
     }
@@ -130,7 +135,9 @@ public final class ToolCatalog {
             case "device_notify":
             case "device_add_calendar_event":
             case "device_share_text":
-            case "terminal_exec": return "shell";
+            case "terminal_exec":
+            case "device_ui_dump":
+            case "device_input_text": return "shell";
             default: return "*";
         }
     }
@@ -202,6 +209,8 @@ public final class ToolCatalog {
             case "device_add_calendar_event": return "Событие календаря";
             case "device_set_reminder": return "Напоминание";
             case "terminal_exec": return "Терминал (shell)";
+            case "device_ui_dump": return "UI-элементы экрана";
+            case "device_input_text": return "Ввод текста";
             default: return name;
         }
     }

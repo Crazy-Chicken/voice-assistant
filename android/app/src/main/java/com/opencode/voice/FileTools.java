@@ -13,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 
@@ -33,8 +34,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -465,6 +468,14 @@ public final class FileTools {
         return -1;
     }
 
+    private static final String[] SAF_PROJECTION = {
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_SIZE
+    };
+
     private static void searchTreeFiltered(Context context, Uri rootUri,
                                            SearchFilter filter, String kind,
                                            String needle, String folder,
@@ -474,57 +485,87 @@ public final class FileTools {
         try {
             DocumentFile root = DocumentFile.fromTreeUri(context, rootUri);
             if (root == null || !root.isDirectory()) return;
-            ArrayDeque<DocumentFile> queue = new ArrayDeque<>();
-            queue.add(root);
+            String rootDocId = DocumentsContract.getTreeDocumentId(rootUri);
+            ArrayDeque<String> dirs = new ArrayDeque<>();
+            Set<String> queued = new LinkedHashSet<>();
+            dirs.add(rootDocId);
+            queued.add(rootDocId);
             int visited = 0;
-            while (!queue.isEmpty() && result.size() < fetch && visited < 5000) {
-                DocumentFile file = queue.removeFirst();
-                visited++;
-                if (file.isDirectory()) {
-                    DocumentFile[] children = file.listFiles();
-                    if (children != null) {
-                        for (DocumentFile child : children) {
-                            if (child != null) queue.add(child);
+            String needleLower = needle.toLowerCase(Locale.ROOT);
+            while (!dirs.isEmpty() && result.size() < fetch && visited < 5000) {
+                String parentId = dirs.removeFirst();
+                Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        rootUri, parentId);
+                try (Cursor cursor = context.getContentResolver().query(childrenUri,
+                        SAF_PROJECTION, null, null, null)) {
+                    if (cursor == null) continue;
+                    int idColumn = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+                    int nameColumn = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                    int mimeColumn = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_MIME_TYPE);
+                    int modifiedColumn = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+                    int sizeColumn = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_SIZE);
+                    if (idColumn < 0) continue;
+                    while (cursor.moveToNext() && result.size() < fetch
+                            && visited < 5000) {
+                        String docId = cursor.isNull(idColumn)
+                                ? "" : cursor.getString(idColumn);
+                        if (docId == null || docId.isEmpty()) continue;
+                        visited++;
+                        String mime = mimeColumn >= 0 && !cursor.isNull(mimeColumn)
+                                ? cursor.getString(mimeColumn) : "";
+                        if (mime == null) mime = "";
+                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                            if (queued.add(docId)) dirs.addLast(docId);
+                            continue;
                         }
+                        String name = nameColumn >= 0 && !cursor.isNull(nameColumn)
+                                ? cursor.getString(nameColumn) : "";
+                        if (name == null || name.isEmpty()) continue;
+                        String lowerName = name.toLowerCase(Locale.ROOT);
+                        if (!needle.isEmpty() && !lowerName.contains(needleLower)) {
+                            continue;
+                        }
+                        String resolvedMime = mime.isEmpty() ? guessMime(name) : mime;
+                        Uri docUri = DocumentsContract.buildDocumentUriUsingTree(
+                                rootUri, docId);
+                        String decodedPath = Uri.decode(docUri.toString());
+                        String lowerPath = decodedPath.toLowerCase(Locale.ROOT);
+                        if (!folder.isEmpty() && !folderMatchesPath(folder, decodedPath)) {
+                            continue;
+                        }
+                        if (!kindMatches(kind, lowerName, lowerPath, resolvedMime)) {
+                            continue;
+                        }
+                        long modified = modifiedColumn >= 0
+                                && !cursor.isNull(modifiedColumn)
+                                ? cursor.getLong(modifiedColumn) : 0;
+                        // SAF has no separate created date; use lastModified
+                        // for both date filters.
+                        long date = modified;
+                        if (fromMs >= 0 && (date <= 0 || date < fromMs)) continue;
+                        if (toMs >= 0 && (date <= 0 || date >= toMs)) continue;
+                        long size = sizeColumn >= 0 && !cursor.isNull(sizeColumn)
+                                ? cursor.getLong(sizeColumn) : 0;
+                        String key = lowerName + "|" + size;
+                        if (seen.containsKey(key)) continue;
+                        seen.put(key, true);
+                        FoundFile found = new FoundFile();
+                        found.uri = docUri.toString();
+                        found.name = name;
+                        found.mime = resolvedMime;
+                        found.size = size;
+                        found.dateAdded = modified;
+                        found.dateModified = modified;
+                        found.folder = relativeFolder(decodedPath);
+                        found.source = "Папка доступа";
+                        result.add(found);
                     }
-                    continue;
                 }
-                String name = file.getName();
-                if (name == null || name.isEmpty()) continue;
-                String lowerName = name.toLowerCase(Locale.ROOT);
-                if (!needle.isEmpty() && !lowerName.contains(needle.toLowerCase(Locale.ROOT))) {
-                    continue;
-                }
-                String mime = file.getType();
-                if (mime == null || mime.isEmpty()) mime = guessMime(name);
-                String decodedPath = Uri.decode(file.getUri().toString());
-                String lowerPath = decodedPath.toLowerCase(Locale.ROOT);
-                if (!folder.isEmpty() && !folderMatchesPath(folder, decodedPath)) {
-                    continue;
-                }
-                if (!kindMatches(kind, lowerName, lowerPath, mime)) continue;
-                long modified = file.lastModified();
-                long date = "modified".equalsIgnoreCase(filter.dateField)
-                        ? modified : modified;
-                // DocumentFile has no separate created date. Use lastModified
-                // for both date filters; if the provider returns 0, the file
-                // cannot be matched by a date filter.
-                if (fromMs >= 0 && (date <= 0 || date < fromMs)) continue;
-                if (toMs >= 0 && (date <= 0 || date >= toMs)) continue;
-                long size = file.length();
-                String key = lowerName + "|" + size;
-                if (seen.containsKey(key)) continue;
-                seen.put(key, true);
-                FoundFile found = new FoundFile();
-                found.uri = file.getUri().toString();
-                found.name = name;
-                found.mime = mime;
-                found.size = size;
-                found.dateAdded = modified;
-                found.dateModified = modified;
-                found.folder = relativeFolder(decodedPath);
-                found.source = "Папка доступа";
-                result.add(found);
             }
         } catch (Exception ignored) {
             // revoked or unavailable tree
@@ -889,6 +930,10 @@ public final class FileTools {
     }
 
     private static String displayName(Context context, Uri uri) {
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            String last = uri.getLastPathSegment();
+            return last == null || last.isEmpty() ? "file" : last;
+        }
         String name = "";
         try (Cursor cursor = context.getContentResolver().query(
                 uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
@@ -905,6 +950,18 @@ public final class FileTools {
     }
 
     private static long sizeOf(Context context, Uri uri) {
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            String path = uri.getPath();
+            if (path != null && !path.isEmpty()) {
+                try {
+                    File file = new File(path);
+                    if (file.exists()) return file.length();
+                } catch (Exception ignored) {
+                    // fall back to zero
+                }
+            }
+            return 0;
+        }
         try (Cursor cursor = context.getContentResolver().query(
                 uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
@@ -914,6 +971,50 @@ public final class FileTools {
             // unknown size; the stream check is best effort
         }
         return 0;
+    }
+
+    /**
+     * device_file_read accepts the terminal workspace as local file:// URIs
+     * (for screenshots and other files produced by the agent shell) while
+     * keeping app-private files off-limits to the model.
+     */
+    public static boolean isAllowedDeviceFileUri(Context context, String uriString) {
+        if (context == null || uriString == null) return false;
+        Uri uri;
+        try {
+            uri = Uri.parse(uriString.trim());
+        } catch (Exception ignored) {
+            return false;
+        }
+        if (!"file".equalsIgnoreCase(uri.getScheme())) return true;
+        String path = uri.getPath();
+        if (path == null || path.isEmpty()) return false;
+        try {
+            String root = TerminalPreferences.workspace(context).getCanonicalPath();
+            String canonical = new File(path).getCanonicalPath();
+            return canonical.equals(root)
+                    || canonical.startsWith(root + File.separator);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static String mimeOf(Context context, String uriString) {
+        if (context == null || uriString == null) return "";
+        String normalized = normalizeMediaUri(uriString.trim());
+        Uri uri = Uri.parse(normalized);
+        String mime = null;
+        try {
+            mime = context.getContentResolver().getType(uri);
+        } catch (Exception ignored) {
+            // local files have no provider MIME
+        }
+        if (mime == null || mime.isEmpty()) {
+            String name = displayName(context, uri);
+            String imageMime = imageMimeFromName(name);
+            mime = imageMime.isEmpty() ? guessMime(name) : imageMime;
+        }
+        return mime == null ? "" : mime;
     }
 
     private static boolean isTextMime(String mime, String name) {

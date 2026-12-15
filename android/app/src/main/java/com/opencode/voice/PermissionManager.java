@@ -330,7 +330,7 @@ public final class PermissionManager {
                 return true;
             }
         }
-        if ("terminal_exec".equals(tool) && hasTerminalSessionGrant()) {
+        if ("terminal".equals(policyKey) && hasTerminalSessionGrant()) {
             audit("permission", "Разрешено в этой сессии: " + titleOf(tool));
             return true;
         }

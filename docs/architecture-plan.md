@@ -694,6 +694,15 @@ public final class ToolSpec {
   одного run, shell закрывается в `AgentRuntime`; AIDL
   `startAgentSession/executeAgent/cancelAgent/closeAgentSession`. Ручной
   терминал остаётся отдельным и не делит состояние с агентом.
+- Скорость и UI (2026-12-15): добавлены `device_ui_dump` (компактный UI-дамп с
+  `tap=X,Y` и строками списков `item#N`) и `device_input_text` (встроенный
+  `AgentInputMethodService` для Unicode/кириллицы, временно подменяет IME и
+  возвращает прежний). `device_file_read` читает `file://` из рабочей папки
+  терминала, поэтому скриншоты не идут через Медиатеку; обход SAF переписан на
+  пакетные запросы `DocumentsContract` (~7.5 с → <1 с). В тесте Telegram
+  (папка «Общение», чат «Моя Лапочка») задача прошла за 13 шагов и ~79 с
+  вместо 39 шагов и ~337 с с исчерпанием бюджета. Параллельные tool calls
+  по-прежнему в P2.
 - Ограничения текущего этапа: compaction внутри agent loop синхронная (может
   добавлять задержку на пороге), а не фоновая; точного tokenizer и 10–15%
   headroom нет; один agent shell на процесс (runs сериализованы), без idle-TTL
@@ -755,8 +764,10 @@ public final class ToolSpec {
   между разными run. `TerminalManager` закрывает сессию в `AgentRuntime`
   после run; при ошибке shell сессия сбрасывается. Пока это один agent shell
   на процесс (agent runs сериализованы), без idle-TTL и без one-shot fallback.
-  Это удобство, но не главный ускоритель: основная задержка — model round-trip
-  и трёхшаговый screenshot-путь.
+  Основная задержка была не в самом shell, а в model round-trip и
+  трёхшаговом screenshot-пути (снимок → MediaStore → vision); в 2026-12-15
+  путь сокращён через `device_ui_dump`, `device_input_text` и `file://` чтение
+  скриншотов из рабочей папки.
 - Выбор рабочей папки/проекта и корректная работа с SAF-путями; сейчас
   по умолчанию только внешние файлы приложения.
 - Матрица Android 10–17 и производителей: Shizuku pairing, перезапуск сервера,
