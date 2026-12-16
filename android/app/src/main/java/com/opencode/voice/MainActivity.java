@@ -133,7 +133,7 @@ public class MainActivity extends AppCompatActivity
     private TextView voiceHint;
     private TextView audioRouteText;
     private TextView subtitleUser;
-    private TextView subtitleAssistant;
+    private SyncedTickerView subtitleAssistant;
     private MaterialCardView subtitleCard;
     private MaterialButton modeButton;
     private MaterialButton agentModeButton;
@@ -248,6 +248,28 @@ public class MainActivity extends AppCompatActivity
                     if (isFinishing() || isDestroyed()) return;
                     onTtsSpeakingChanged(speaking);
                 });
+            }
+
+            @Override
+            public void onSpeechProgress(String text, float charPosition,
+                                         int rangeStart, int rangeEnd) {
+                if (isFinishing() || isDestroyed()) return;
+                if (subtitleCard == null || subtitleCard.getVisibility() != View.VISIBLE) return;
+                if (speakingText == null || speakingText.isEmpty()
+                        || !speakingText.equals(text)) {
+                    return;
+                }
+                if (subtitleAssistant != null) {
+                    subtitleAssistant.setProgress(charPosition, rangeStart, rangeEnd);
+                }
+            }
+
+            @Override
+            public void onAudioLevel(float level) {
+                if (orb != null && voiceMode
+                        && orb.getState() == VoiceOrbView.State.SPEAKING) {
+                    orb.setLevel(level);
+                }
             }
         });
         applyModeUi();
@@ -504,11 +526,11 @@ public class MainActivity extends AppCompatActivity
         configureMarquee(subtitleUser);
         subtitleContent.addView(subtitleUser, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        subtitleAssistant = new TextView(this);
-        subtitleAssistant.setTextSize(15);
+        subtitleAssistant = new SyncedTickerView(this);
+        subtitleAssistant.setTextSizeSp(15f);
         subtitleAssistant.setTextColor(ThemeManager.color(this, R.color.text));
-        subtitleAssistant.setPadding(0, dp(4), 0, 0);
-        configureMarquee(subtitleAssistant);
+        subtitleAssistant.setHighlightColor(ThemeManager.color(this, R.color.primary));
+        subtitleAssistant.setPadding(0, dp(4), 0, dp(4));
         subtitleContent.addView(subtitleAssistant, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         subtitleCard.addView(subtitleContent, new LinearLayout.LayoutParams(
@@ -3089,6 +3111,7 @@ public class MainActivity extends AppCompatActivity
             setStatus("Отвечаю...");
             scheduleBargeIn();
         } else {
+            if (orb != null) orb.setLevel(0);
             if (!approvalVoiceRequestId.isEmpty() && !approvalListening) {
                 cancelBargeIn();
                 startApprovalListening();
@@ -3141,7 +3164,8 @@ public class MainActivity extends AppCompatActivity
         } else {
             subtitleUser.setVisibility(View.GONE);
         }
-        setMarqueeText(subtitleAssistant, assistant == null ? "" : assistant);
+        subtitleAssistant.setText(assistant == null ? "" : assistant);
+        subtitleAssistant.setProgress(0f, -1, -1);
         subtitleCard.setVisibility(View.VISIBLE);
     }
 
@@ -3149,7 +3173,7 @@ public class MainActivity extends AppCompatActivity
         if (subtitleCard == null) return;
         subtitleCard.setVisibility(View.GONE);
         setMarqueeText(subtitleUser, "");
-        setMarqueeText(subtitleAssistant, "");
+        subtitleAssistant.setText("");
     }
 
     private void showLastExchangeSubtitles() {

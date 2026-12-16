@@ -1,0 +1,12 @@
+Piper VITS voices bundled for offline neural TTS:
+
+- irina: vits-piper-ru_RU-irina-medium-int8 from
+  https://huggingface.co/csukuangfj/vits-piper-ru_RU-irina-medium
+  (model.onnx, tokens.txt, model.onnx.json, MODEL_CARD)
+- denis: vits-piper-ru_RU-denis-medium-int8 from
+  https://huggingface.co/csukuangfj/vits-piper-ru_RU-denis-medium
+  (model.onnx, tokens.txt, model.onnx.json, MODEL_CARD)
+
+espeak-ng-data is not duplicated here: it is shipped inside
+android/app/libs/piper-phonemize-1.6.1.aar and extracted on first use.
+Runtime: android/app/libs/sherpa-onnx-2.0.4.aar.

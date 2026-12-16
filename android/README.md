@@ -15,11 +15,16 @@ Android-приложение `com.opencode.voice` с отображаемым и
   `temperature`, `top_p`, `top_k`; неподдерживаемые скрываются;
 - ключи API шифруются Android Keystore (AES-GCM) и не лежат в открытом виде;
 - системное распознавание Android `SpeechRecognizer` и Android TTS;
+- локальное распознавание речи Vosk (русская модель в APK) и офлайн-озвучка
+  нейросетью Piper (`sherpa-onnx`, голоса «Ирина» и «Денис»); Android TTS и
+  провайдерский TTS остаются выбираемыми источниками;
 - опциональные STT/TTS провайдера через OpenAI-совместимые
   `/audio/transcriptions` и `/audio/speech`; модели фильтруются по
   `/models` (`transcription`/`speech`), голоса берутся из конфига или
   встроенного списка провайдера, с ручным вводом как fallback; источник
   выбирается в одном месте на вкладке «Голос»;
+- голосовые субтитры ответа синхронизированы с речью (подсветка текущего
+  слова и прокрутка со скоростью голоса);
 - сессии: создание, открытие, переименование, удаление, автозаголовок;
 - настройки по темам: «Модель», «Чаты», «Голос», «Система», «Статистика»,
   «Инструменты», «Вид»;
@@ -59,6 +64,11 @@ export ANDROID_HOME=/path/to/android-sdk
 ```
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`.
+
+В `app/libs` лежат `sherpa-onnx-2.0.4.aar` и `piper-phonemize-1.6.1.aar`,
+русские Piper-модели — в `app/src/main/assets/piper`. Сборка ограничена
+`arm64-v8a`; модели Vosk, Piper и espeak-ng извлекаются в приватную папку
+приложения при первом использовании.
 
 ## Release-подпись
 
@@ -103,12 +113,13 @@ adb shell pm grant com.opencode.voice android.permission.ACCESS_FINE_LOCATION
 
 ```text
 MainActivity / SettingsActivity / VoiceSessionService
-  ├─ SpeechInput.create → AndroidSpeechInput или CloudSpeechInput
+  ├─ SpeechInput.create → VoskSpeechInput или CloudSpeechInput
   ├─ AgentEngine → ProviderClient → OpenAI-совместимый API
   ├─ ProviderStore + SecureKeyStore → провайдеры и зашифрованные ключи
   ├─ McpManager → встроенные инструменты / внешний HTTP MCP
   ├─ ChatStore / LocalStats
-  └─ TtsManager → Android TTS или provider TTS
+  ├─ LocalTts (Piper VITS офлайн) → TtsManager (Piper / Android / provider)
+  └─ SyncedTickerView → субтитры по реальному прогрессу речи
 ```
 
 Провайдерские заголовки добавляются только по настройке провайдера: сейчас это

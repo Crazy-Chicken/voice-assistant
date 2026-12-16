@@ -111,6 +111,8 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton ttsProviderVoiceButton;
     private MaterialButton voicePauseButton;
     private LinearLayout androidTtsGroup;
+    private LinearLayout localTtsGroup;
+    private MaterialButton localVoiceButton;
     private View ttsRateBlock;
     private View ttsPitchBlock;
     private TextView speechRouteText;
@@ -969,7 +971,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void buildVoicePage(FrameLayout container) {
         LinearLayout content = newPage(container);
-        content.addView(muted("Модели STT/TTS выбираются из /models по типу transcription/speech. Голоса берутся из конфига модели или из встроенного списка провайдера; если ничего не найдено, можно ввести вручную."));
+        content.addView(muted("Локальное распознавание и озвучка Piper работают офлайн на моделях внутри APK. Модели провайдерских STT/TTS выбираются из /models по типу transcription/speech, голоса — из конфига модели или встроенного списка; если ничего не найдено, можно ввести вручную."));
 
         content.addView(sectionTitle("Распознавание речи"));
         MaterialCardView sttCard = card();
@@ -1002,7 +1004,7 @@ public class SettingsActivity extends AppCompatActivity {
         MaterialCardView ttsCard = card();
         LinearLayout ttsContent = cardContent(ttsCard);
 
-        ttsSourceButton = secondaryButton("Озвучивание: Android TTS");
+        ttsSourceButton = secondaryButton("Озвучивание: Локальная нейросеть (Piper)");
         ttsSourceButton.setOnClickListener(v -> showTtsSourceDialog());
         ttsContent.addView(ttsSourceButton);
 
@@ -1013,6 +1015,13 @@ public class SettingsActivity extends AppCompatActivity {
         ttsProviderVoiceButton = secondaryButton("Голос TTS: не задан");
         ttsProviderVoiceButton.setOnClickListener(v -> showProviderTtsVoiceDialog());
         ttsContent.addView(ttsProviderVoiceButton);
+
+        localTtsGroup = new LinearLayout(this);
+        localTtsGroup.setOrientation(LinearLayout.VERTICAL);
+        localVoiceButton = secondaryButton("Голос: Ирина · женский · нейросеть");
+        localVoiceButton.setOnClickListener(v -> showLocalTtsVoiceDialog());
+        localTtsGroup.addView(localVoiceButton);
+        ttsContent.addView(localTtsGroup);
 
         androidTtsGroup = new LinearLayout(this);
         androidTtsGroup.setOrientation(LinearLayout.VERTICAL);
@@ -1026,7 +1035,7 @@ public class SettingsActivity extends AppCompatActivity {
         androidTtsGroup.addView(ttsVoiceButton);
         ttsContent.addView(androidTtsGroup);
 
-        Slider rateSlider = addSlider(ttsContent, "Скорость речи (Android)", 0.5f, 1.5f, 0.05f,
+        Slider rateSlider = addSlider(ttsContent, "Скорость речи", 0.5f, 1.5f, 0.05f,
                 prefs.getFloat("ttsRate", 1.0f), 1, value -> {
                     prefs.edit().putFloat("ttsRate", value).apply();
                     if (tts != null) tts.setRate(value);
@@ -1052,7 +1061,7 @@ public class SettingsActivity extends AppCompatActivity {
 
         ttsRouteText = muted("");
         ttsContent.addView(ttsRouteText);
-        ttsContent.addView(muted("Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если сервер вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
+        ttsContent.addView(muted("Локальная нейросеть Piper работает офлайн на встроенных русских голосах. Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если выбранный источник недоступен или вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
         content.addView(ttsCard);
 
         content.addView(sectionTitle("Голосовые подтверждения"));
@@ -3524,9 +3533,15 @@ public class SettingsActivity extends AppCompatActivity {
         if (tts == null) {
             ttsEngineButton.setText("Android-движок: системный");
             ttsVoiceButton.setText("Android-голос: системный");
+            if (localVoiceButton != null) {
+                localVoiceButton.setText("Голос: " + LocalTts.voices().get(0).displayName());
+            }
         } else {
             ttsEngineButton.setText("Android-движок: " + tts.getEngineLabel());
             ttsVoiceButton.setText("Android-голос: " + tts.getVoiceLabel());
+            if (localVoiceButton != null) {
+                localVoiceButton.setText("Голос: " + tts.getLocalVoiceLabel());
+            }
         }
         updateInputButtons();
         updateTestVoiceUi(tts != null && tts.isSpeaking());
@@ -3576,6 +3591,33 @@ public class SettingsActivity extends AppCompatActivity {
                     updateTtsButtons();
                     dialog.dismiss();
                 })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void showLocalTtsVoiceDialog() {
+        final List<LocalTts.Voice> voices = LocalTts.voices();
+        final List<String> labels = new ArrayList<>();
+        String currentId = tts != null ? tts.getLocalVoiceId() : LocalTts.DEFAULT_VOICE;
+        int selected = 0;
+        for (int i = 0; i < voices.size(); i++) {
+            labels.add(voices.get(i).displayName());
+            if (voices.get(i).id.equals(currentId)) selected = i;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Голос локальной нейросети")
+                .setSingleChoiceItems(labels.toArray(new String[0]), selected,
+                        (dialog, which) -> {
+                            LocalTts.Voice picked = voices.get(which);
+                            if (tts != null) {
+                                tts.selectLocalVoice(picked.id);
+                            } else {
+                                LocalTts.saveVoice(this, picked.id);
+                            }
+                            updateTtsButtons();
+                            setStatus("Голос: " + picked.displayName());
+                            dialog.dismiss();
+                        })
                 .setNegativeButton("Отмена", null)
                 .show();
     }
@@ -3631,27 +3673,36 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void showTtsSourceDialog() {
         ProviderStore.Provider provider = activeProvider();
-        String[] labels = {"Android TTS", provider.name};
-        int selected = provider.supportsTts ? 1 : 0;
+        String current = currentTtsSource();
+        String[] labels = {"Локальная нейросеть (Piper, офлайн)", "Android TTS", provider.name};
+        int selected = TtsManager.SOURCE_PROVIDER.equals(current) ? 2
+                : TtsManager.SOURCE_ANDROID.equals(current) ? 1 : 0;
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Источник озвучивания")
                 .setSingleChoiceItems(labels, selected, (dialog, which) -> {
                     dialog.dismiss();
-                    provider.supportsTts = which == 1;
-                    ProviderPresets.Preset preset = ProviderPresets.find(provider.presetId);
-                    if (provider.supportsTts) {
+                    String selectedSource = which == 0 ? TtsManager.SOURCE_LOCAL
+                            : which == 1 ? TtsManager.SOURCE_ANDROID
+                            : TtsManager.SOURCE_PROVIDER;
+                    if (TtsManager.SOURCE_PROVIDER.equals(selectedSource)) {
+                        provider.supportsTts = true;
+                        ProviderPresets.Preset preset = ProviderPresets.find(provider.presetId);
                         if (provider.ttsModel == null || provider.ttsModel.trim().isEmpty()) {
                             provider.ttsModel = preset.ttsModel;
                         }
                         if (provider.ttsVoice == null || provider.ttsVoice.trim().isEmpty()) {
                             provider.ttsVoice = preset.ttsVoice;
                         }
+                    } else {
+                        provider.supportsTts = false;
                     }
                     providerStore.update(provider);
+                    if (tts != null) tts.selectSource(selectedSource);
                     updateInputButtons();
                     updateTtsButtons();
-                    setStatus("Озвучивание: "
-                            + (provider.supportsTts ? provider.name : "Android TTS"));
+                    String label = which == 0 ? "Локальная нейросеть (Piper)"
+                            : which == 1 ? "Android TTS" : provider.name;
+                    setStatus("Озвучивание: " + label);
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
@@ -4337,10 +4388,26 @@ public class SettingsActivity extends AppCompatActivity {
                 .show();
     }
 
+    private String currentTtsSource() {
+        if (tts != null) return tts.getSource();
+        String saved = prefs.getString("ttsSource", "");
+        if (TtsManager.SOURCE_ANDROID.equals(saved)
+                || TtsManager.SOURCE_PROVIDER.equals(saved)
+                || TtsManager.SOURCE_LOCAL.equals(saved)) {
+            return saved;
+        }
+        ProviderStore.Provider provider = activeProvider();
+        return provider != null && provider.supportsTts
+                ? TtsManager.SOURCE_PROVIDER : TtsManager.SOURCE_LOCAL;
+    }
+
     private void updateInputButtons() {
         ProviderStore.Provider provider = activeProvider();
         boolean providerStt = provider.supportsStt;
-        boolean providerTts = provider.supportsTts;
+        String ttsSource = currentTtsSource();
+        boolean providerTts = TtsManager.SOURCE_PROVIDER.equals(ttsSource);
+        boolean localTts = TtsManager.SOURCE_LOCAL.equals(ttsSource);
+        boolean androidTts = TtsManager.SOURCE_ANDROID.equals(ttsSource);
 
         if (sttSourceButton != null) {
             sttSourceButton.setText("Распознавание: "
@@ -4367,8 +4434,9 @@ public class SettingsActivity extends AppCompatActivity {
         }
 
         if (ttsSourceButton != null) {
-            ttsSourceButton.setText("Озвучивание: "
-                    + (providerTts ? provider.name : "Android TTS"));
+            String sourceLabel = providerTts ? provider.name
+                    : localTts ? "Локальная нейросеть (Piper)" : "Android TTS";
+            ttsSourceButton.setText("Озвучивание: " + sourceLabel);
         }
         if (ttsProviderModelButton != null) {
             ttsProviderModelButton.setVisibility(providerTts ? View.VISIBLE : View.GONE);
@@ -4382,14 +4450,17 @@ public class SettingsActivity extends AppCompatActivity {
                     + (provider.ttsVoice == null || provider.ttsVoice.trim().isEmpty()
                     ? "не задан" : provider.ttsVoice));
         }
+        if (localTtsGroup != null) {
+            localTtsGroup.setVisibility(localTts ? View.VISIBLE : View.GONE);
+        }
         if (androidTtsGroup != null) {
-            androidTtsGroup.setVisibility(providerTts ? View.GONE : View.VISIBLE);
+            androidTtsGroup.setVisibility(androidTts ? View.VISIBLE : View.GONE);
         }
         if (ttsRateBlock != null) {
-            ttsRateBlock.setVisibility(providerTts ? View.GONE : View.VISIBLE);
+            ttsRateBlock.setVisibility((localTts || androidTts) ? View.VISIBLE : View.GONE);
         }
         if (ttsPitchBlock != null) {
-            ttsPitchBlock.setVisibility(providerTts ? View.GONE : View.VISIBLE);
+            ttsPitchBlock.setVisibility(androidTts ? View.VISIBLE : View.GONE);
         }
         if (ttsRouteText != null) {
             if (providerTts && provider.cloudTtsReady()) {
@@ -4400,8 +4471,17 @@ public class SettingsActivity extends AppCompatActivity {
             } else if (providerTts) {
                 ttsRouteText.setText("Выбран провайдер " + provider.name
                         + ", но не хватает ключа, модели или голоса TTS. Сейчас используется Android TTS.");
+            } else if (localTts) {
+                String voice = tts != null ? tts.getLocalVoiceLabel()
+                        : LocalTts.voices().get(0).displayName();
+                ttsRouteText.setText("Источник: локальная нейросеть Piper · " + voice
+                        + " · встроенная русская модель · работает полностью офлайн. "
+                        + "При ошибке автоматически используется Android TTS.");
             } else {
-                ttsRouteText.setText("Источник: Android TTS. Провайдерское озвучивание можно выбрать выше.");
+                ttsRouteText.setText("Источник: Android TTS"
+                        + (tts != null ? " · " + tts.getEngineLabel()
+                        + " · " + tts.getVoiceLabel() : "")
+                        + ". Локальную нейросеть и провайдерское озвучивание можно выбрать выше.");
             }
         }
     }

@@ -10,10 +10,13 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.containsString;
 
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.google.android.material.tabs.TabLayout;
 
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -64,6 +67,32 @@ public class SettingsUiTest {
             onView(withText(containsString("Сжатие при")))
                     .perform(scrollTo())
                     .check(matches(isDisplayed()));
+        }
+    }
+
+    @Test
+    public void voiceTabShowsLocalNeuralTtsAndVoice() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        String oldSource = prefs.getString("ttsSource", null);
+        prefs.edit().putString("ttsSource", TtsManager.SOURCE_LOCAL).apply();
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 2) {
+                    tabs.getTabAt(2).select();
+                }
+            });
+            onView(withText("Озвучивание: Локальная нейросеть (Piper)"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Голос: Ирина · женский · нейросеть"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Скорость речи"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+        } finally {
+            if (oldSource == null) prefs.edit().remove("ttsSource").apply();
+            else prefs.edit().putString("ttsSource", oldSource).apply();
         }
     }
 
