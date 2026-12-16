@@ -43,10 +43,12 @@ public class VoiceOrbView extends View {
 
     private State state = State.IDLE;
     private float targetLevel;
+    private float levelStage;
     private float visualLevel;
     private float visualEnergy = 0.35f;
     private float visualOrbScale = 1f;
-    private float visualPresence = 0.46f;
+    private float visualPresence = 1f;
+    private float visualIntensity;
     private long lastFrameAt;
     private float animationTime;
 
@@ -63,6 +65,9 @@ public class VoiceOrbView extends View {
         error = ThemeManager.color(context, R.color.error);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeCap(Paint.Cap.ROUND);
+        int style = VoiceAnimationPreferences.indexOf(
+                VoiceAnimationPreferences.get(context));
+        waveRenderer.setStyle(style < 0 ? 0 : style);
         setClickable(true);
         setFocusable(true);
     }
@@ -80,6 +85,12 @@ public class VoiceOrbView extends View {
 
     public void setLevel(float level) {
         targetLevel = Math.max(0f, Math.min(1f, level));
+    }
+
+    public void setAnimationStyle(String styleId) {
+        int index = VoiceAnimationPreferences.indexOf(styleId);
+        waveRenderer.setStyle(index < 0 ? 0 : index);
+        invalidate();
     }
 
     @Override
@@ -104,13 +115,16 @@ public class VoiceOrbView extends View {
         if (dt <= 0f || dt > 0.08f) dt = 1f / 60f;
         animationTime += dt;
 
-        // Smooth the incoming 20 Hz level twice over: a quick attack for
-        // responsiveness and a slower release so syllables blend into a wave
-        // instead of flickering.
+        // Two-stage smoothing: the first stage absorbs 20 Hz RMS steps and the
+        // second shapes the visual attack/release. This keeps rings, ripples
+        // and particles fluid even when speech level jumps.
         boolean active = state == State.LISTENING || state == State.SPEAKING;
         float levelTarget = active ? targetLevel : 0f;
-        float tau = levelTarget > visualLevel ? 0.085f : 0.26f;
-        visualLevel += (levelTarget - visualLevel) * (1f - (float) Math.exp(-dt / tau));
+        float tau1 = levelTarget > levelStage ? 0.070f : 0.18f;
+        levelStage += (levelTarget - levelStage) * (1f - (float) Math.exp(-dt / tau1));
+        float tau2 = levelStage > visualLevel ? 0.13f : 0.30f;
+        visualLevel += (levelStage - visualLevel) * (1f - (float) Math.exp(-dt / tau2));
+        if (levelStage < 0.001f) levelStage = 0f;
         if (visualLevel < 0.002f) visualLevel = 0f;
 
         int accent = state == State.ERROR ? error : primary;
@@ -132,33 +146,42 @@ public class VoiceOrbView extends View {
         }
 
         float energyTarget;
+        float intensityTarget;
         float presenceTarget;
         switch (state) {
             case LISTENING:
                 energyTarget = 0.38f + 0.34f * speech;
-                presenceTarget = 0.34f + 0.66f * speech;
+                intensityTarget = 1f;
+                presenceTarget = 1f;
                 break;
             case THINKING:
                 energyTarget = 0.42f + 0.10f * slowBreath;
-                presenceTarget = 0.52f;
+                intensityTarget = 0.45f;
+                presenceTarget = 1f;
                 break;
             case SPEAKING:
                 energyTarget = 0.44f + 0.36f * speech;
-                presenceTarget = 0.58f + 0.42f * speech;
+                intensityTarget = 1f;
+                presenceTarget = 1f;
                 break;
             case ERROR:
                 energyTarget = 0.34f;
-                presenceTarget = 0.42f;
+                intensityTarget = 0.25f;
+                presenceTarget = 0.85f;
                 break;
             default:
                 energyTarget = 0.34f + 0.06f * slowBreath;
-                presenceTarget = 0.46f;
+                intensityTarget = 0f;
+                presenceTarget = 1f;
                 break;
         }
         visualEnergy += (energyTarget - visualEnergy)
                 * (1f - (float) Math.exp(-5.5f * dt));
         visualPresence += (presenceTarget - visualPresence)
-                * (1f - (float) Math.exp(-5.5f * dt));
+                * (1f - (float) Math.exp(-dt / 0.25f));
+        visualIntensity += (intensityTarget - visualIntensity)
+                * (1f - (float) Math.exp(-dt / 0.25f));
+        if (visualIntensity < 0.002f) visualIntensity = 0f;
 
         float base = Math.min(w, h) * 0.275f;
         float orbCy = h * 0.5f;
@@ -194,7 +217,7 @@ public class VoiceOrbView extends View {
         // Circular voice waves wrap the orb like the chat recording button.
         float waveLevel = active ? speech : 0f;
         waveRenderer.draw(canvas, cx, orbCy, orbRadius, waveLevel,
-                visualPresence, animationTime, accent, density, 1.62f);
+                visualPresence, visualIntensity, dt, accent, density, 1.68f);
 
         // Main orb.
         paint.setStyle(Paint.Style.FILL);

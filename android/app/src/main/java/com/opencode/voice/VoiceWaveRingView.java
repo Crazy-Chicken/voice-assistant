@@ -7,20 +7,23 @@ import android.util.AttributeSet;
 import android.view.View;
 
 /**
- * Reusable circular wave aura drawn behind a round button (for example the
- * chat push-to-talk microphone). It reacts smoothly to the gated microphone
- * level and hides itself when inactive.
+ * Reusable circular voice-wave renderer drawn around the chat microphone
+ * button. It can show a subtle idle animation and then expand dramatically
+ * with the gated microphone level while recording.
  */
 public class VoiceWaveRingView extends View {
     private final VoiceWaveRenderer renderer = new VoiceWaveRenderer();
     private final float density;
     private int accent;
-    private float coreFraction = 0.70f;
-    private float rippleMax = 1.38f;
+    private float coreRadiusDp = 22f;
+    private float reach = 2.8f;
     private boolean active;
+    private boolean idleVisible;
     private float targetLevel;
+    private float levelStage;
     private float visualLevel;
     private float visualPresence;
+    private float visualIntensity;
     private float animationTime;
     private long lastFrameAt;
 
@@ -32,6 +35,9 @@ public class VoiceWaveRingView extends View {
         super(context, attrs);
         density = getResources().getDisplayMetrics().density;
         accent = ThemeManager.color(context, R.color.primary);
+        int style = VoiceAnimationPreferences.indexOf(
+                VoiceAnimationPreferences.get(context));
+        renderer.setStyle(style < 0 ? 0 : style);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         setClickable(false);
         setFocusable(false);
@@ -43,12 +49,20 @@ public class VoiceWaveRingView extends View {
         invalidate();
     }
 
-    public void setCoreFraction(float value) {
-        coreFraction = Math.max(0.35f, Math.min(0.95f, value));
+    public void setAnimationStyle(String styleId) {
+        int index = VoiceAnimationPreferences.indexOf(styleId);
+        renderer.setStyle(index < 0 ? 0 : index);
+        invalidate();
     }
 
-    public void setRippleMaxFactor(float value) {
-        rippleMax = Math.max(1.38f, Math.min(1.80f, value));
+    public void setCoreRadiusDp(float value) {
+        coreRadiusDp = Math.max(8f, value);
+        invalidate();
+    }
+
+    public void setReach(float value) {
+        reach = Math.max(1.25f, Math.min(3.4f, value));
+        invalidate();
     }
 
     public boolean isActive() {
@@ -59,6 +73,13 @@ public class VoiceWaveRingView extends View {
         if (active == value) return;
         active = value;
         if (active) postInvalidateOnAnimation();
+        else invalidate();
+    }
+
+    public void setIdleVisible(boolean value) {
+        if (idleVisible == value) return;
+        idleVisible = value;
+        if (idleVisible) postInvalidateOnAnimation();
         else invalidate();
     }
 
@@ -79,20 +100,32 @@ public class VoiceWaveRingView extends View {
         animationTime += dt;
 
         float levelTarget = active ? targetLevel : 0f;
-        float tau = levelTarget > visualLevel ? 0.085f : 0.26f;
-        visualLevel += (levelTarget - visualLevel) * (1f - (float) Math.exp(-dt / tau));
+        float tau1 = levelTarget > levelStage ? 0.070f : 0.18f;
+        levelStage += (levelTarget - levelStage) * (1f - (float) Math.exp(-dt / tau1));
+        float tau2 = levelStage > visualLevel ? 0.13f : 0.30f;
+        visualLevel += (levelStage - visualLevel) * (1f - (float) Math.exp(-dt / tau2));
+        if (levelStage < 0.001f) levelStage = 0f;
         if (visualLevel < 0.002f) visualLevel = 0f;
-        float presenceTarget = active ? 1f : 0f;
+
+        float intensityTarget = active ? 1f : 0f;
+        visualIntensity += (intensityTarget - visualIntensity)
+                * (1f - (float) Math.exp(-dt / 0.22f));
+        if (visualIntensity < 0.002f) visualIntensity = 0f;
+
+        float presenceTarget = (active || idleVisible) ? 1f : 0f;
         visualPresence += (presenceTarget - visualPresence)
-                * (1f - (float) Math.exp(-dt / 0.18f));
-        if (visualPresence < 0.005f) {
-            visualPresence = 0f;
-            return;
+                * (1f - (float) Math.exp(-dt / 0.22f));
+        if (visualPresence < 0.005f) visualPresence = 0f;
+
+        if (visualPresence > 0f) {
+            float coreRadius = coreRadiusDp * density;
+            renderer.draw(canvas, w / 2f, h / 2f, coreRadius, visualLevel,
+                    visualPresence, visualIntensity, dt, accent, density, reach);
         }
-        float coreRadius = Math.min(w, h) * 0.5f * coreFraction;
-        renderer.draw(canvas, w / 2f, h / 2f, coreRadius, visualLevel,
-                visualPresence, animationTime, accent, density, rippleMax);
-        postInvalidateOnAnimation();
+        if (active || idleVisible || visualPresence > 0f
+                || visualLevel > 0f || visualIntensity > 0f) {
+            postInvalidateOnAnimation();
+        }
     }
 
     @Override

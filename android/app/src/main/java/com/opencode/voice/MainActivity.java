@@ -29,6 +29,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -113,6 +114,7 @@ public class MainActivity extends AppCompatActivity
     private boolean busy = false;
     private boolean listening = false;
     private String appliedTheme = "";
+    private String appliedAnimationStyle = "";
 
     private FrameLayout root;
     private LinearLayout mainScreen;
@@ -161,6 +163,7 @@ public class MainActivity extends AppCompatActivity
     private boolean chatCancelArmed;
     private boolean chatVoiceTouchActive;
     private boolean chatVoicePermissionPending;
+    private boolean chatVoiceMicStarted;
     private float chatVoiceDownX;
     private long chatVoiceStartedAt;
     private int chatVoiceGeneration;
@@ -300,6 +303,7 @@ public class MainActivity extends AppCompatActivity
             }
         });
         applySubtitleStyle();
+        applyAnimationStyle();
         applyModeUi();
         renderChat();
         if (!providerReady()) {
@@ -374,6 +378,8 @@ public class MainActivity extends AppCompatActivity
         recoverMissingAgentReplies();
         if (commandStore != null) commandStore.reload();
         updateCommandHint();
+        applyAnimationStyle();
+        updateChatSendButton();
         if (!voiceMode) renderChat(true);
         updateAudioRoute();
         if (!busy && !listening && !voiceTurn && (tts == null || !tts.isSpeaking())) {
@@ -385,12 +391,14 @@ public class MainActivity extends AppCompatActivity
         if (voiceMode && prefs.getBoolean("continuousVoice", false)) {
             scheduleAutoListen();
         }
+        updateKeepScreenOn();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         activityResumed = false;
+        updateKeepScreenOn();
         if (permissionRequest != null) {
             PermissionNotifications.show(this, permissionRequest);
         }
@@ -466,6 +474,7 @@ public class MainActivity extends AppCompatActivity
     private void buildMainScreen() {
         mainScreen = new LinearLayout(this);
         mainScreen.setOrientation(LinearLayout.VERTICAL);
+        mainScreen.setClipChildren(false);
 
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -674,11 +683,13 @@ public class MainActivity extends AppCompatActivity
         inputBar = new LinearLayout(this);
         inputBar.setOrientation(LinearLayout.HORIZONTAL);
         inputBar.setGravity(Gravity.CENTER_VERTICAL);
+        inputBar.setClipChildren(false);
         inputBar.setPadding(dp(12), dp(8), dp(12), dp(10));
 
         chatInputShell = new LinearLayout(this);
         chatInputShell.setOrientation(LinearLayout.HORIZONTAL);
         chatInputShell.setGravity(Gravity.CENTER_VERTICAL);
+        chatInputShell.setClipChildren(false);
         chatInputShell.setPadding(dp(4), dp(2), dp(4), dp(2));
         chatInputShell.setBackground(roundedBg(
                 ThemeManager.color(this, R.color.surface_high), 26,
@@ -760,9 +771,11 @@ public class MainActivity extends AppCompatActivity
         chatMicContainer = new FrameLayout(this);
         chatMicContainer.setClipChildren(false);
         chatRecordWave = new VoiceWaveRingView(this);
-        chatRecordWave.setCoreFraction(0.70f);
-        chatRecordWave.setRippleMaxFactor(1.38f);
-        FrameLayout.LayoutParams waveLp = new FrameLayout.LayoutParams(dp(62), dp(62));
+        chatRecordWave.setCoreRadiusDp(22f);
+        chatRecordWave.setReach(2.8f);
+        // The wave view is intentionally larger than the 62dp input slot:
+        // its expanding rings spill around the finger and into the chat area.
+        FrameLayout.LayoutParams waveLp = new FrameLayout.LayoutParams(dp(156), dp(156));
         waveLp.gravity = Gravity.CENTER;
         chatMicContainer.addView(chatRecordWave, waveLp);
 
@@ -791,14 +804,14 @@ public class MainActivity extends AppCompatActivity
 
     private void updateChatSendButton() {
         if (chatSendButton == null || input == null) return;
+        String trimmed = input.getText() == null ? "" : input.getText().toString().trim();
         if (chatRecording || chatStopping) {
             chatSendButton.setImageResource(R.drawable.ic_mic_send);
             chatSendButton.setContentDescription(chatStopping
                     ? "Распознаю голосовое сообщение"
                     : "Идёт запись. Отпустите для отправки, смахните влево для отмены");
         } else {
-            String text = input.getText() == null ? "" : input.getText().toString().trim();
-            if (!text.isEmpty()) {
+            if (!trimmed.isEmpty()) {
                 chatSendButton.setImageResource(R.drawable.ic_send);
                 chatSendButton.setContentDescription("Отправить");
             } else {
@@ -807,6 +820,10 @@ public class MainActivity extends AppCompatActivity
             }
         }
         chatSendButton.setColorFilter(ThemeManager.color(this, R.color.on_primary));
+        if (chatRecordWave != null) {
+            chatRecordWave.setIdleVisible(
+                    !voiceMode && !chatRecording && !chatStopping && trimmed.isEmpty());
+        }
     }
 
     private boolean handleChatSendTouch(MotionEvent event) {
@@ -832,7 +849,7 @@ public class MainActivity extends AppCompatActivity
             case MotionEvent.ACTION_CANCEL:
                 if (!chatVoiceTouchActive) return false;
                 chatVoiceTouchActive = false;
-                cancelChatVoiceNoteInternal(null, false);
+                cancelChatVoiceNoteInternal(null, false, true);
                 return true;
             default:
                 return true;
@@ -861,6 +878,7 @@ public class MainActivity extends AppCompatActivity
         chatVoiceDownX = rawX;
         chatCancelArmed = false;
         chatVoiceStartedAt = System.currentTimeMillis();
+        chatVoiceMicStarted = false;
         chatRecording = true;
         chatStopping = false;
         final int generation = ++chatVoiceGeneration;
@@ -884,7 +902,13 @@ public class MainActivity extends AppCompatActivity
             @Override
             public void onReady() {
                 if (generation != chatVoiceGeneration) return;
-                if (chatRecording) setStatus("Запись голосового...");
+                if (chatRecording) {
+                    setStatus("Запись голосового...");
+                    if (!chatVoiceMicStarted) {
+                        chatVoiceMicStarted = true;
+                        VoiceFeedback.micStarted(MainActivity.this);
+                    }
+                }
             }
 
             @Override
@@ -915,6 +939,7 @@ public class MainActivity extends AppCompatActivity
                     chatRecording = false;
                     chatStopping = true;
                     enterChatRecognizingUi(elapsed);
+                    updateChatSendButton();
                 }
             }
 
@@ -1074,6 +1099,7 @@ public class MainActivity extends AppCompatActivity
                     .setDuration(140L).start();
         }
         chatCancelArmed = false;
+        chatVoiceMicStarted = false;
         updateChatSendButton();
     }
 
@@ -1155,7 +1181,7 @@ public class MainActivity extends AppCompatActivity
     private void finishChatVoiceGesture(float rawX) {
         updateChatVoiceSwipe(rawX);
         if (chatCancelArmed) {
-            cancelChatVoiceNoteInternal("Запись отменена", true);
+            cancelChatVoiceNoteInternal("Запись отменена", true, true);
             return;
         }
         if (!chatRecording) {
@@ -1166,7 +1192,7 @@ public class MainActivity extends AppCompatActivity
         }
         long elapsed = System.currentTimeMillis() - chatVoiceStartedAt;
         if (elapsed < 250L) {
-            cancelChatVoiceNoteInternal("Удерживайте кнопку для записи", false);
+            cancelChatVoiceNoteInternal("Удерживайте кнопку для записи", false, false);
             toast("Удерживайте кнопку для записи");
             return;
         }
@@ -1177,6 +1203,11 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void cancelChatVoiceNoteInternal(String statusMessage, boolean showToast) {
+        cancelChatVoiceNoteInternal(statusMessage, showToast, false);
+    }
+
+    private void cancelChatVoiceNoteInternal(String statusMessage, boolean showToast,
+                                             boolean cancelFeedback) {
         chatVoiceGeneration++;
         SpeechInput inputToCancel = chatVoiceInput;
         chatVoiceInput = null;
@@ -1184,10 +1215,14 @@ public class MainActivity extends AppCompatActivity
             inputToCancel.cancel();
             inputToCancel.destroy();
         }
+        chatVoiceMicStarted = false;
         chatRecording = false;
         chatStopping = false;
         chatVoiceTouchActive = false;
         exitChatRecordingUi();
+        if (cancelFeedback) {
+            VoiceFeedback.micCanceled(this);
+        }
         if (statusMessage != null) {
             setStatus(statusMessage);
             if (showToast) toast(statusMessage);
@@ -1644,6 +1679,7 @@ public class MainActivity extends AppCompatActivity
         voiceMode = voice;
         prefs.edit().putBoolean("voiceMode", voice).apply();
         applyModeUi();
+        updateKeepScreenOn();
         if (voice) showLastExchangeSubtitles();
     }
 
@@ -1685,6 +1721,7 @@ public class MainActivity extends AppCompatActivity
         }
         updateChatSendButton();
         updateAudioRoute();
+        updateKeepScreenOn();
     }
 
     private void renderChat() {
@@ -2351,6 +2388,7 @@ public class MainActivity extends AppCompatActivity
         approvalInput = SpeechInput.create(this, new SpeechInput.Listener() {
             @Override
             public void onReady() {
+                VoiceFeedback.micStarted(MainActivity.this);
             }
 
             @Override
@@ -2416,9 +2454,11 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void cancelApprovalVoice() {
+        boolean wasListening = approvalListening;
         approvalVoiceRequestId = "";
         approvalListening = false;
         destroyApprovalInput();
+        if (wasListening) VoiceFeedback.micCanceled(this);
     }
 
     private void destroyApprovalInput() {
@@ -3082,6 +3122,7 @@ public class MainActivity extends AppCompatActivity
             @Override
             public void onReady() {
                 if (generation != voiceGeneration) return;
+                VoiceFeedback.micStarted(MainActivity.this);
                 setStatus("Говорите...");
                 setOrb(VoiceOrbView.State.LISTENING, "Говорите...");
             }
@@ -3197,6 +3238,7 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void cancelVoiceTurn() {
+        boolean wasListening = listening;
         manualStop = true;
         cancelAutoListen();
         cancelBargeIn();
@@ -3214,6 +3256,7 @@ public class MainActivity extends AppCompatActivity
         if (orb != null) orb.setLevel(0);
         setOrbIdle();
         setStatus("Отменено");
+        if (wasListening) VoiceFeedback.micCanceled(this);
     }
 
     private void stopSpeaking() {
@@ -3602,6 +3645,7 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void onTtsSpeakingChanged(boolean speaking) {
+        updateKeepScreenOn();
         if (!voiceMode) return;
         if (speaking) {
             cancelAutoListen();
@@ -3948,7 +3992,30 @@ public class MainActivity extends AppCompatActivity
     private void setStatus(String value) {
         runOnUiThread(() -> {
             if (statusText != null) statusText.setText(value);
+            updateKeepScreenOn();
         });
+    }
+
+    private void applyAnimationStyle() {
+        String style = VoiceAnimationPreferences.get(this);
+        if (style.equals(appliedAnimationStyle)) return;
+        appliedAnimationStyle = style;
+        if (orb != null) orb.setAnimationStyle(style);
+        if (chatRecordWave != null) chatRecordWave.setAnimationStyle(style);
+    }
+
+    private void updateKeepScreenOn() {
+        if (getWindow() == null) return;
+        boolean keep = activityResumed && voiceMode
+                && (listening || voiceTurn || busy
+                || approvalListening
+                || (tts != null && tts.isSpeaking())
+                || AgentRuntime.isRunning());
+        if (keep) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     private void hideKeyboard() {
@@ -4043,6 +4110,9 @@ public class MainActivity extends AppCompatActivity
         executor.shutdownNow();
         releaseWakeLock();
         cancelApprovalVoice();
+        if (getWindow() != null) {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         if (tts != null) {
             tts.shutdown();
             tts = null;

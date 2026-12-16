@@ -133,6 +133,7 @@ public class VoiceSessionService extends Service
 
             @Override
             public void onReady() {
+                VoiceFeedback.micStarted(VoiceSessionService.this);
                 updateNotification("Слушаю...");
             }
 
@@ -384,6 +385,7 @@ public class VoiceSessionService extends Service
         approvalInput = SpeechInput.create(this, new SpeechInput.Listener() {
             @Override
             public void onReady() {
+                VoiceFeedback.micStarted(VoiceSessionService.this);
             }
 
             @Override
@@ -453,9 +455,11 @@ public class VoiceSessionService extends Service
     }
 
     private void cancelApprovalVoice() {
+        boolean wasListening = approvalListening;
         approvalVoiceRequestId = "";
         approvalListening = false;
         destroyApprovalInput();
+        if (wasListening) VoiceFeedback.micCanceled(this);
     }
 
     private void destroyApprovalInput() {

@@ -12,6 +12,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
@@ -23,6 +24,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -115,7 +117,14 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton voicePauseButton;
     private LinearLayout voicePauseBlock;
     private SwitchMaterial smartEndpointSwitch;
+    private SwitchMaterial micSoundSwitch;
     private MaterialButton subtitleStyleButton;
+    private MaterialButton animationStyleButton;
+    private TextView animationStyleSummary;
+    private VoiceOrbView animationPreviewOrb;
+    private VoiceWaveRingView animationPreviewWave;
+    private Runnable animationPreviewRunnable;
+    private long animationPreviewStartAt;
     private LinearLayout androidTtsGroup;
     private LinearLayout localTtsGroup;
     private MaterialButton localVoiceButton;
@@ -248,6 +257,10 @@ public class SettingsActivity extends AppCompatActivity {
         updateMainPermissionsUi();
         updateLocationPermissionUi();
         refreshTerminalUi();
+        if (selectedTabIndex == 2) {
+            updateAnimationStyleUi();
+            startAnimationPreview();
+        }
     }
 
     private void buildUi() {
@@ -337,10 +350,13 @@ public class SettingsActivity extends AppCompatActivity {
                 }
                 if (tab.getPosition() == 6) refreshTerminalUi();
                 if (tab.getPosition() == 7) refreshLimitsUi();
+                if (tab.getPosition() == 2) startAnimationPreview();
+                else stopAnimationPreview();
             }
 
             @Override
             public void onTabUnselected(TabLayout.Tab tab) {
+                if (tab.getPosition() == 2) stopAnimationPreview();
             }
 
             @Override
@@ -1027,6 +1043,74 @@ public class SettingsActivity extends AppCompatActivity {
         updateEndpointUi();
         content.addView(pauseCard);
 
+        content.addView(sectionTitle("Звук и вибрация"));
+        MaterialCardView feedbackCard = card();
+        LinearLayout feedbackContent = cardContent(feedbackCard);
+        micSoundSwitch = new SwitchMaterial(this);
+        micSoundSwitch.setText("Звук при активации микрофона");
+        micSoundSwitch.setTextSize(14);
+        micSoundSwitch.setChecked(VoiceFeedback.soundEnabled(this));
+        micSoundSwitch.setOnCheckedChangeListener((buttonView, checked) -> {
+            VoiceFeedback.setSoundEnabled(this, checked);
+            setStatus("Звук микрофона " + (checked ? "включён" : "выключен"));
+        });
+        feedbackContent.addView(micSoundSwitch);
+        feedbackContent.addView(muted("Короткий звук при старте прослушивания и отмене. По умолчанию выключен. Вибрация при старте прослушивания и отмене включена всегда и не отключается."));
+        content.addView(feedbackCard);
+
+        content.addView(sectionTitle("Анимация"));
+        MaterialCardView animationCard = card();
+        LinearLayout animationContent = cardContent(animationCard);
+        LinearLayout previewRow = new LinearLayout(this);
+        previewRow.setOrientation(LinearLayout.HORIZONTAL);
+        previewRow.setGravity(Gravity.CENTER);
+        previewRow.setPadding(0, dp(2), 0, dp(2));
+        animationPreviewOrb = new VoiceOrbView(this);
+        animationPreviewOrb.setClickable(false);
+        animationPreviewOrb.setFocusable(false);
+        animationPreviewOrb.setContentDescription("Предпросмотр анимации сферы");
+        previewRow.addView(animationPreviewOrb,
+                new LinearLayout.LayoutParams(dp(136), dp(136)));
+        FrameLayout buttonPreview = new FrameLayout(this);
+        buttonPreview.setClipChildren(false);
+        animationPreviewWave = new VoiceWaveRingView(this);
+        animationPreviewWave.setCoreRadiusDp(22f);
+        animationPreviewWave.setReach(2.8f);
+        buttonPreview.addView(animationPreviewWave, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        View previewCore = new View(this);
+        GradientDrawable previewCoreBg = new GradientDrawable();
+        previewCoreBg.setColor(ThemeManager.color(this, R.color.primary));
+        previewCoreBg.setCornerRadius(dp(22));
+        previewCore.setBackground(previewCoreBg);
+        FrameLayout.LayoutParams previewCoreLp =
+                new FrameLayout.LayoutParams(dp(44), dp(44));
+        previewCoreLp.gravity = Gravity.CENTER;
+        buttonPreview.addView(previewCore, previewCoreLp);
+        ImageButton previewMic = new ImageButton(this);
+        previewMic.setImageResource(R.drawable.ic_mic_send);
+        previewMic.setBackgroundColor(0x00000000);
+        previewMic.setColorFilter(ThemeManager.color(this, R.color.on_primary));
+        previewMic.setPadding(dp(8), dp(8), dp(8), dp(8));
+        previewMic.setClickable(false);
+        previewMic.setFocusable(false);
+        previewMic.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams previewMicLp =
+                new FrameLayout.LayoutParams(dp(44), dp(44));
+        previewMicLp.gravity = Gravity.CENTER;
+        buttonPreview.addView(previewMic, previewMicLp);
+        previewRow.addView(buttonPreview,
+                new LinearLayout.LayoutParams(dp(136), dp(136)));
+        animationContent.addView(previewRow);
+        animationStyleButton = secondaryButton("");
+        animationStyleButton.setOnClickListener(v -> showAnimationStyleDialog());
+        animationContent.addView(animationStyleButton);
+        animationStyleSummary = muted("");
+        animationContent.addView(animationStyleSummary);
+        animationContent.addView(muted("Предпросмотр сам показывает покой, реакцию на голос и озвучку. Выберите вариант — он применится к сфере и кнопке записи."));
+        content.addView(animationCard);
+        updateAnimationStyleUi();
+
         content.addView(sectionTitle("Озвучивание ответов"));
         MaterialCardView ttsCard = card();
         LinearLayout ttsContent = cardContent(ttsCard);
@@ -1204,6 +1288,100 @@ public class SettingsActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
+    }
+
+    private void updateAnimationStyleUi() {
+        String style = VoiceAnimationPreferences.get(this);
+        int index = VoiceAnimationPreferences.indexOf(style);
+        if (index < 0) index = 0;
+        if (animationStyleButton != null) {
+            animationStyleButton.setText("Стиль анимации: "
+                    + VoiceAnimationPreferences.displayName(style));
+        }
+        if (animationStyleSummary != null) {
+            animationStyleSummary.setText(VoiceAnimationPreferences.groupLabel(index)
+                    + ": " + VoiceAnimationPreferences.nameAt(index) + " — "
+                    + VoiceAnimationPreferences.descriptionAt(index));
+        }
+        if (animationPreviewOrb != null) animationPreviewOrb.setAnimationStyle(style);
+        if (animationPreviewWave != null) animationPreviewWave.setAnimationStyle(style);
+    }
+
+    private void showAnimationStyleDialog() {
+        String current = VoiceAnimationPreferences.get(this);
+        int selected = Math.max(0, VoiceAnimationPreferences.indexOf(current));
+        String[] labels = new String[VoiceAnimationPreferences.IDS.length];
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = (i == selected ? "✓ " : "   ")
+                    + (i + 1) + ". " + VoiceAnimationPreferences.groupLabel(i)
+                    + " · " + VoiceAnimationPreferences.nameAt(i);
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Анимация голоса и записи")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    String style = VoiceAnimationPreferences.idAt(which);
+                    VoiceAnimationPreferences.set(this, style);
+                    updateAnimationStyleUi();
+                    animationPreviewStartAt = SystemClock.uptimeMillis();
+                    setStatus("Анимация: " + VoiceAnimationPreferences.displayName(style));
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void startAnimationPreview() {
+        if (animationPreviewOrb == null || animationPreviewWave == null
+                || animationPreviewRunnable != null) {
+            return;
+        }
+        animationPreviewStartAt = SystemClock.uptimeMillis();
+        animationPreviewRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (animationPreviewOrb == null || animationPreviewWave == null) return;
+                long elapsed = SystemClock.uptimeMillis() - animationPreviewStartAt;
+                float t = (elapsed % 6300L) / 1000f;
+                if (t < 1.5f) {
+                    animationPreviewOrb.setState(VoiceOrbView.State.IDLE);
+                    animationPreviewOrb.setLevel(0f);
+                    animationPreviewWave.setActive(false);
+                    animationPreviewWave.setIdleVisible(true);
+                    animationPreviewWave.setLevel(0f);
+                } else if (t < 3.9f) {
+                    float level = previewVoiceLevel(t - 1.5f);
+                    animationPreviewOrb.setState(VoiceOrbView.State.LISTENING);
+                    animationPreviewOrb.setLevel(level);
+                    animationPreviewWave.setIdleVisible(false);
+                    animationPreviewWave.setActive(true);
+                    animationPreviewWave.setLevel(level);
+                } else {
+                    float level = previewVoiceLevel(t - 3.9f);
+                    animationPreviewOrb.setState(VoiceOrbView.State.SPEAKING);
+                    animationPreviewOrb.setLevel(level);
+                    animationPreviewWave.setIdleVisible(false);
+                    animationPreviewWave.setActive(true);
+                    animationPreviewWave.setLevel(level);
+                }
+                animationPreviewOrb.postDelayed(this, 50L);
+            }
+        };
+        animationPreviewOrb.post(animationPreviewRunnable);
+    }
+
+    private float previewVoiceLevel(float t) {
+        float syllable = 0.45f
+                + 0.32f * (float) Math.sin(t * 5.8f)
+                + 0.23f * (float) Math.sin(t * 8.7f + 1.1f);
+        float envelope = 0.55f + 0.45f * (float) Math.sin(t * 1.9f);
+        return Math.max(0.06f, Math.min(1f, syllable * envelope + 0.08f));
+    }
+
+    private void stopAnimationPreview() {
+        if (animationPreviewRunnable != null && animationPreviewOrb != null) {
+            animationPreviewOrb.removeCallbacks(animationPreviewRunnable);
+        }
+        animationPreviewRunnable = null;
     }
 
     private void updateSubtitleStyleButton() {
@@ -4677,6 +4855,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        stopAnimationPreview();
         saveModelParams();
         saveConnection();
         if (instructionInput != null && instructionInput.getText() != null) {
@@ -4695,6 +4874,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        stopAnimationPreview();
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);
         executor.shutdownNow();
         if (testVoiceWave != null) {
