@@ -65,9 +65,7 @@ public class VoiceOrbView extends View {
         error = ThemeManager.color(context, R.color.error);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeCap(Paint.Cap.ROUND);
-        int style = VoiceAnimationPreferences.indexOf(
-                VoiceAnimationPreferences.get(context));
-        waveRenderer.setStyle(style < 0 ? 0 : style);
+        waveRenderer.setStyleId(VoiceAnimationPreferences.get(context));
         setClickable(true);
         setFocusable(true);
     }
@@ -88,8 +86,7 @@ public class VoiceOrbView extends View {
     }
 
     public void setAnimationStyle(String styleId) {
-        int index = VoiceAnimationPreferences.indexOf(styleId);
-        waveRenderer.setStyle(index < 0 ? 0 : index);
+        waveRenderer.setStyleId(styleId);
         invalidate();
     }
 

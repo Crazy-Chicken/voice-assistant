@@ -35,9 +35,7 @@ public class VoiceWaveRingView extends View {
         super(context, attrs);
         density = getResources().getDisplayMetrics().density;
         accent = ThemeManager.color(context, R.color.primary);
-        int style = VoiceAnimationPreferences.indexOf(
-                VoiceAnimationPreferences.get(context));
-        renderer.setStyle(style < 0 ? 0 : style);
+        renderer.setStyleId(VoiceAnimationPreferences.get(context));
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         setClickable(false);
         setFocusable(false);
@@ -50,8 +48,7 @@ public class VoiceWaveRingView extends View {
     }
 
     public void setAnimationStyle(String styleId) {
-        int index = VoiceAnimationPreferences.indexOf(styleId);
-        renderer.setStyle(index < 0 ? 0 : index);
+        renderer.setStyleId(styleId);
         invalidate();
     }
 

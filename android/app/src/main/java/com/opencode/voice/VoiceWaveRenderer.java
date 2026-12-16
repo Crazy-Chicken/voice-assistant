@@ -26,6 +26,12 @@ final class VoiceWaveRenderer {
     private static final int STYLE_EQUALIZER = 7;
     private static final int STYLE_SONAR = 8;
     private static final int STYLE_PARTICLES = 9;
+    // Renderer-native order. Must stay aligned with STYLE_* constants above,
+    // independent from the display order in VoiceAnimationPreferences.
+    static final String[] STYLE_IDS = {
+            "rings", "halo", "ripple", "orbit", "pulse",
+            "aurora", "plasma", "equalizer", "sonar", "particles"
+    };
 
     private static final int SAMPLES = 128;
     private static final float TWO_PI = (float) (Math.PI * 2);
@@ -102,6 +108,19 @@ final class VoiceWaveRenderer {
 
     void setStyle(int style) {
         this.style = Math.max(0, Math.min(STYLE_COUNT - 1, style));
+    }
+
+    void setStyleId(String styleId) {
+        setStyle(styleIndexForId(styleId));
+    }
+
+    static int styleIndexForId(String styleId) {
+        if (styleId != null) {
+            for (int i = 0; i < STYLE_IDS.length; i++) {
+                if (STYLE_IDS[i].equals(styleId)) return i;
+            }
+        }
+        return STYLE_RINGS;
     }
 
     int getStyle() {
