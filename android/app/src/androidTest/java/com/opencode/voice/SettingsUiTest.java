@@ -167,7 +167,7 @@ public class SettingsUiTest {
         boolean hadVibration = prefs.contains(VoiceFeedback.PREF_VIBRATION);
         boolean oldVibration = prefs.getBoolean(VoiceFeedback.PREF_VIBRATION, true);
         prefs.edit()
-                .putString(VoiceAnimationPreferences.PREF, "rings")
+                .putString(VoiceAnimationPreferences.PREF, "plasma")
                 .putBoolean(VoiceFeedback.PREF_SOUND, false)
                 .putBoolean(VoiceFeedback.PREF_VIBRATION, true)
                 .commit();
@@ -179,11 +179,11 @@ public class SettingsUiTest {
                     tabs.getTabAt(8).select();
                 }
             });
-            onView(withText("Стиль анимации: 1/10 · Плавные круги"))
+            onView(withText("Стиль анимации: 1/10 · Плазма"))
                     .perform(scrollTo()).perform(click());
-            onView(withText(containsString("6. Эксперимент · Аврора"))).perform(click());
-            assertEquals("aurora", VoiceAnimationPreferences.get(context));
-            onView(withText("Стиль анимации: 6/10 · Аврора"))
+            onView(withText(containsString("2. Эквалайзер"))).perform(click());
+            assertEquals("equalizer", VoiceAnimationPreferences.get(context));
+            onView(withText("Стиль анимации: 2/10 · Эквалайзер"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
             scenario.onActivity(activity -> {
                 TabLayout tabs = findTabs(activity.getWindow().getDecorView());

@@ -10,22 +10,25 @@ import java.util.Set;
 
 public class VoiceAnimationPreferencesTest {
     @Test
-    public void exposesTenDistinctStylesAndFallsBackToDefault() {
+    public void exposesTenDistinctStylesWithPlasmaDefaultAndEqualizerSecond() {
         assertEquals(10, VoiceAnimationPreferences.IDS.length);
         assertEquals(10, VoiceAnimationPreferences.NAMES.length);
         assertEquals(10, VoiceAnimationPreferences.DESCRIPTIONS.length);
-        assertEquals(5, VoiceAnimationPreferences.CLASSIC_COUNT);
         Set<String> ids = new HashSet<>();
         for (String id : VoiceAnimationPreferences.IDS) {
             assertTrue("duplicate style id: " + id, ids.add(id));
         }
-        assertEquals("rings", VoiceAnimationPreferences.DEFAULT);
-        assertEquals("rings", VoiceAnimationPreferences.normalize(null));
-        assertEquals("rings", VoiceAnimationPreferences.normalize("unknown"));
+        assertEquals("plasma", VoiceAnimationPreferences.DEFAULT);
+        assertEquals("plasma", VoiceAnimationPreferences.idAt(0));
+        assertEquals("equalizer", VoiceAnimationPreferences.idAt(1));
+        assertEquals("Плазма", VoiceAnimationPreferences.nameAt(0));
+        assertEquals("Эквалайзер", VoiceAnimationPreferences.nameAt(1));
+        assertEquals("plasma", VoiceAnimationPreferences.normalize(null));
+        assertEquals("plasma", VoiceAnimationPreferences.normalize("unknown"));
         assertEquals("sonar", VoiceAnimationPreferences.normalize("sonar"));
-        assertEquals("6/10 · Аврора",
-                VoiceAnimationPreferences.displayName("aurora"));
-        assertEquals("Классика", VoiceAnimationPreferences.groupLabel(0));
-        assertEquals("Эксперимент", VoiceAnimationPreferences.groupLabel(5));
+        assertEquals("1/10 · Плазма",
+                VoiceAnimationPreferences.displayName("plasma"));
+        assertEquals("2/10 · Эквалайзер",
+                VoiceAnimationPreferences.displayName("equalizer"));
     }
 }

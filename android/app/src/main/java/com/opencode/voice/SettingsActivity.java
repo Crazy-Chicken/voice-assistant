@@ -1256,8 +1256,7 @@ public class SettingsActivity extends AppCompatActivity {
                     + VoiceAnimationPreferences.displayName(style));
         }
         if (animationStyleSummary != null) {
-            animationStyleSummary.setText(VoiceAnimationPreferences.groupLabel(index)
-                    + ": " + VoiceAnimationPreferences.nameAt(index) + " — "
+            animationStyleSummary.setText(VoiceAnimationPreferences.nameAt(index) + " — "
                     + VoiceAnimationPreferences.descriptionAt(index));
         }
         if (animationPreviewOrb != null) animationPreviewOrb.setAnimationStyle(style);
@@ -1270,8 +1269,7 @@ public class SettingsActivity extends AppCompatActivity {
         String[] labels = new String[VoiceAnimationPreferences.IDS.length];
         for (int i = 0; i < labels.length; i++) {
             labels[i] = (i == selected ? "✓ " : "   ")
-                    + (i + 1) + ". " + VoiceAnimationPreferences.groupLabel(i)
-                    + " · " + VoiceAnimationPreferences.nameAt(i);
+                    + (i + 1) + ". " + VoiceAnimationPreferences.nameAt(i);
         }
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Анимация голоса и записи")
