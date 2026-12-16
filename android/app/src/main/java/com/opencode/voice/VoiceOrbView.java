@@ -156,7 +156,7 @@ public class VoiceOrbView extends View {
                 break;
             case THINKING:
                 energyTarget = 0.42f + 0.10f * slowBreath;
-                intensityTarget = 0.45f;
+                intensityTarget = 0.30f;
                 presenceTarget = 1f;
                 break;
             case SPEAKING:

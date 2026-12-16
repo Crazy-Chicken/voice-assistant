@@ -380,6 +380,7 @@ public class MainActivity extends AppCompatActivity
         updateCommandHint();
         applyAnimationStyle();
         updateChatSendButton();
+        chatRecordWave.post(this::positionChatRecordWave);
         if (!voiceMode) renderChat(true);
         updateAudioRoute();
         if (!busy && !listening && !voiceTurn && (tts == null || !tts.isSpeaking())) {
@@ -452,6 +453,8 @@ public class MainActivity extends AppCompatActivity
 
     private void buildUi() {
         root = new FrameLayout(this);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         root.setBackground(ThemeManager.background(this));
 
         buildMainScreen();
@@ -461,6 +464,22 @@ public class MainActivity extends AppCompatActivity
         root.addView(menuScreen, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         menuScreen.setVisibility(View.GONE);
+
+        // The recording wave lives in the root overlay, so its rings can freely
+        // extend far outside the input bar while staying centered on the button.
+        chatRecordWave = new VoiceWaveRingView(this);
+        chatRecordWave.setCoreRadiusDp(31f);
+        chatRecordWave.setReach(3.3f);
+        FrameLayout.LayoutParams waveLp =
+                new FrameLayout.LayoutParams(dp(240), dp(240));
+        waveLp.gravity = Gravity.TOP | Gravity.START;
+        root.addView(chatRecordWave, waveLp);
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                positionChatRecordWave());
+        chatMicContainer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                positionChatRecordWave());
+        chatRecordWave.post(this::positionChatRecordWave);
+        updateChatSendButton();
 
         setContentView(root);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -475,6 +494,7 @@ public class MainActivity extends AppCompatActivity
         mainScreen = new LinearLayout(this);
         mainScreen.setOrientation(LinearLayout.VERTICAL);
         mainScreen.setClipChildren(false);
+        mainScreen.setClipToPadding(false);
 
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -684,12 +704,14 @@ public class MainActivity extends AppCompatActivity
         inputBar.setOrientation(LinearLayout.HORIZONTAL);
         inputBar.setGravity(Gravity.CENTER_VERTICAL);
         inputBar.setClipChildren(false);
+        inputBar.setClipToPadding(false);
         inputBar.setPadding(dp(12), dp(8), dp(12), dp(10));
 
         chatInputShell = new LinearLayout(this);
         chatInputShell.setOrientation(LinearLayout.HORIZONTAL);
         chatInputShell.setGravity(Gravity.CENTER_VERTICAL);
         chatInputShell.setClipChildren(false);
+        chatInputShell.setClipToPadding(false);
         chatInputShell.setPadding(dp(4), dp(2), dp(4), dp(2));
         chatInputShell.setBackground(roundedBg(
                 ThemeManager.color(this, R.color.surface_high), 26,
@@ -770,14 +792,7 @@ public class MainActivity extends AppCompatActivity
 
         chatMicContainer = new FrameLayout(this);
         chatMicContainer.setClipChildren(false);
-        chatRecordWave = new VoiceWaveRingView(this);
-        chatRecordWave.setCoreRadiusDp(22f);
-        chatRecordWave.setReach(2.8f);
-        // The wave view is intentionally larger than the 62dp input slot:
-        // its expanding rings spill around the finger and into the chat area.
-        FrameLayout.LayoutParams waveLp = new FrameLayout.LayoutParams(dp(156), dp(156));
-        waveLp.gravity = Gravity.CENTER;
-        chatMicContainer.addView(chatRecordWave, waveLp);
+        chatMicContainer.setClipToPadding(false);
 
         chatSendButton = new ImageButton(this);
         chatSendButton.setImageResource(R.drawable.ic_mic_send);
@@ -821,8 +836,8 @@ public class MainActivity extends AppCompatActivity
         }
         chatSendButton.setColorFilter(ThemeManager.color(this, R.color.on_primary));
         if (chatRecordWave != null) {
-            chatRecordWave.setIdleVisible(
-                    !voiceMode && !chatRecording && !chatStopping && trimmed.isEmpty());
+            // In chat the wave appears only while the record button is held.
+            chatRecordWave.setIdleVisible(false);
         }
     }
 
@@ -1021,18 +1036,19 @@ public class MainActivity extends AppCompatActivity
         if (commandSuggestionsScroll != null) {
             commandSuggestionsScroll.setVisibility(View.GONE);
         }
+        if (chatMicContainer != null) {
+            chatMicContainer.animate().translationX(0f).setDuration(120L).start();
+        }
+        positionChatRecordWave();
         if (chatRecordWave != null) {
             chatRecordWave.setAccentColor(ThemeManager.color(this, R.color.primary));
             chatRecordWave.setLevel(0f);
             chatRecordWave.setActive(true);
         }
-        if (chatMicContainer != null) {
-            chatMicContainer.animate().translationX(0f).setDuration(120L).start();
-        }
         if (chatSendButton != null) {
             chatSendButton.setPressed(true);
-            chatSendButton.animate().scaleX(1.07f).scaleY(1.07f)
-                    .setDuration(160L).start();
+            chatSendButton.animate().scaleX(1.16f).scaleY(1.16f)
+                    .setDuration(170L).start();
         }
         startChatRecordTimer();
         updateChatSendButton();
@@ -1043,6 +1059,7 @@ public class MainActivity extends AppCompatActivity
         if (chatMicContainer != null) {
             chatMicContainer.animate().translationX(0f).setDuration(120L).start();
         }
+        positionChatRecordWave();
         if (chatRecordWave != null) {
             chatRecordWave.setActive(false);
             chatRecordWave.setAccentColor(ThemeManager.color(this, R.color.primary));
@@ -1093,6 +1110,7 @@ public class MainActivity extends AppCompatActivity
             chatMicContainer.animate().translationX(0f).setDuration(120L).start();
             chatMicContainer.setTranslationX(0f);
         }
+        positionChatRecordWave();
         if (chatSendButton != null) {
             chatSendButton.setPressed(false);
             chatSendButton.animate().scaleX(1f).scaleY(1f)
@@ -1101,6 +1119,19 @@ public class MainActivity extends AppCompatActivity
         chatCancelArmed = false;
         chatVoiceMicStarted = false;
         updateChatSendButton();
+    }
+
+    private void positionChatRecordWave() {
+        if (root == null || chatRecordWave == null || chatMicContainer == null) return;
+        if (chatRecordWave.getWidth() <= 0 || chatMicContainer.getWidth() <= 0) return;
+        int[] micLoc = new int[2];
+        int[] rootLoc = new int[2];
+        chatMicContainer.getLocationInWindow(micLoc);
+        root.getLocationInWindow(rootLoc);
+        float centerX = micLoc[0] - rootLoc[0] + chatMicContainer.getWidth() / 2f;
+        float centerY = micLoc[1] - rootLoc[1] + chatMicContainer.getHeight() / 2f;
+        chatRecordWave.setX(centerX - chatRecordWave.getWidth() / 2f);
+        chatRecordWave.setY(centerY - chatRecordWave.getHeight() / 2f);
     }
 
     private void startChatRecordTimer() {
@@ -1137,6 +1168,7 @@ public class MainActivity extends AppCompatActivity
         float dx = rawX - chatVoiceDownX;
         float shift = Math.max(-threshold * 1.02f, Math.min(0f, dx * 0.85f));
         if (chatMicContainer != null) chatMicContainer.setTranslationX(shift);
+        positionChatRecordWave();
         boolean armed = dx <= -threshold;
         if (armed == chatCancelArmed) return;
         chatCancelArmed = armed;

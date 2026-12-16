@@ -12,12 +12,13 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 
 /**
- * Microphone feedback: vibration always fires on microphone start and user
- * cancellation (not configurable), while the short start/cancel tone is
- * optional and disabled by default in settings.
+ * Microphone feedback: vibration on microphone start and user cancellation
+ * (enabled by default, can be turned off in settings) and an optional short
+ * start/cancel tone (disabled by default in settings).
  */
 public final class VoiceFeedback {
     public static final String PREF_SOUND = "micSoundNotification";
+    public static final String PREF_VIBRATION = "micVibrationEnabled";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static ToneGenerator tone;
     private static final Runnable RELEASE_TONE = () -> {
@@ -48,15 +49,29 @@ public final class VoiceFeedback {
                 .edit().putBoolean(PREF_SOUND, enabled).apply();
     }
 
+    public static boolean vibrationEnabled(Context context) {
+        if (context == null) return true;
+        return context.getApplicationContext()
+                .getSharedPreferences("opencode_voice", Context.MODE_PRIVATE)
+                .getBoolean(PREF_VIBRATION, true);
+    }
+
+    public static void setVibrationEnabled(Context context, boolean enabled) {
+        if (context == null) return;
+        context.getApplicationContext()
+                .getSharedPreferences("opencode_voice", Context.MODE_PRIVATE)
+                .edit().putBoolean(PREF_VIBRATION, enabled).apply();
+    }
+
     /** Call when the microphone actually becomes active. */
     public static void micStarted(Context context) {
-        vibrate(context, false);
+        if (vibrationEnabled(context)) vibrate(context, false);
         if (soundEnabled(context)) playTone(true);
     }
 
     /** Call when an active microphone session is cancelled by the user. */
     public static void micCanceled(Context context) {
-        vibrate(context, true);
+        if (vibrationEnabled(context)) vibrate(context, true);
         if (soundEnabled(context)) playTone(false);
     }
 

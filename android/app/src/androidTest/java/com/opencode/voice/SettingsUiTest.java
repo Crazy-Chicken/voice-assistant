@@ -113,7 +113,7 @@ public class SettingsUiTest {
                     .perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("Звук при активации микрофона"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
-            onView(withText(containsString("Стиль анимации:")))
+            onView(withText("Вибрация при старте и отмене"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
         } finally {
             if (oldSource == null) prefs.edit().remove("ttsSource").commit();
@@ -164,16 +164,19 @@ public class SettingsUiTest {
         String oldAnimation = prefs.getString(VoiceAnimationPreferences.PREF, null);
         boolean hadSound = prefs.contains(VoiceFeedback.PREF_SOUND);
         boolean oldSound = prefs.getBoolean(VoiceFeedback.PREF_SOUND, false);
+        boolean hadVibration = prefs.contains(VoiceFeedback.PREF_VIBRATION);
+        boolean oldVibration = prefs.getBoolean(VoiceFeedback.PREF_VIBRATION, true);
         prefs.edit()
                 .putString(VoiceAnimationPreferences.PREF, "rings")
                 .putBoolean(VoiceFeedback.PREF_SOUND, false)
+                .putBoolean(VoiceFeedback.PREF_VIBRATION, true)
                 .commit();
         try (ActivityScenario<SettingsActivity> scenario =
                      ActivityScenario.launch(SettingsActivity.class)) {
             scenario.onActivity(activity -> {
                 TabLayout tabs = findTabs(activity.getWindow().getDecorView());
-                if (tabs != null && tabs.getTabCount() > 2) {
-                    tabs.getTabAt(2).select();
+                if (tabs != null && tabs.getTabCount() > 8) {
+                    tabs.getTabAt(8).select();
                 }
             });
             onView(withText("Стиль анимации: 1/10 · Плавные круги"))
@@ -182,30 +185,54 @@ public class SettingsUiTest {
             assertEquals("aurora", VoiceAnimationPreferences.get(context));
             onView(withText("Стиль анимации: 6/10 · Аврора"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 2) {
+                    tabs.getTabAt(2).select();
+                }
+            });
+            onView(withText("Звук при активации микрофона"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Вибрация при старте и отмене"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
             assertFalse("mic sound should be off by default",
                     VoiceFeedback.soundEnabled(context));
+            assertTrue("mic vibration should be on by default",
+                    VoiceFeedback.vibrationEnabled(context));
             scenario.onActivity(activity -> {
                 try {
-                    java.lang.reflect.Field field = SettingsActivity.class
+                    java.lang.reflect.Field soundField = SettingsActivity.class
                             .getDeclaredField("micSoundSwitch");
-                    field.setAccessible(true);
-                    com.google.android.material.switchmaterial.SwitchMaterial sw =
+                    soundField.setAccessible(true);
+                    com.google.android.material.switchmaterial.SwitchMaterial soundSwitch =
                             (com.google.android.material.switchmaterial.SwitchMaterial)
-                                    field.get(activity);
-                    assertNotNull("mic sound switch should exist", sw);
-                    sw.performClick();
+                                    soundField.get(activity);
+                    assertNotNull("mic sound switch should exist", soundSwitch);
+                    soundSwitch.performClick();
+                    java.lang.reflect.Field vibField = SettingsActivity.class
+                            .getDeclaredField("micVibrationSwitch");
+                    vibField.setAccessible(true);
+                    com.google.android.material.switchmaterial.SwitchMaterial vibSwitch =
+                            (com.google.android.material.switchmaterial.SwitchMaterial)
+                                    vibField.get(activity);
+                    assertNotNull("mic vibration switch should exist", vibSwitch);
+                    vibSwitch.performClick();
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
             });
             assertTrue("mic sound setting should persist",
                     VoiceFeedback.soundEnabled(context));
+            assertFalse("mic vibration setting should be disableable",
+                    VoiceFeedback.vibrationEnabled(context));
         } finally {
             SharedPreferences.Editor editor = prefs.edit();
             if (oldAnimation == null) editor.remove(VoiceAnimationPreferences.PREF);
             else editor.putString(VoiceAnimationPreferences.PREF, oldAnimation);
             if (hadSound) editor.putBoolean(VoiceFeedback.PREF_SOUND, oldSound);
             else editor.remove(VoiceFeedback.PREF_SOUND);
+            if (hadVibration) editor.putBoolean(VoiceFeedback.PREF_VIBRATION, oldVibration);
+            else editor.remove(VoiceFeedback.PREF_VIBRATION);
             editor.commit();
         }
     }
