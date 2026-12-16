@@ -123,6 +123,11 @@ public final class VoskSpeechInput implements SpeechInput {
                 ? MAX_VOICE_NOTE_MS
                 : Math.max(MAX_RECORD_MS, effectiveSilence + 15_000L);
         double peakRms = 0.0;
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            fail(requestGeneration, "Нет разрешения на микрофон");
+            return;
+        }
         try {
             mainHandler.post(() -> {
                 if (isCurrent(requestGeneration)) {

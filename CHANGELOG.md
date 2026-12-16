@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-17
 
 ### Локальное распознавание речи
 - Добавлен полноценный локальный ASR на Vosk (`com.alphacephei:vosk-android:0.3.75`)

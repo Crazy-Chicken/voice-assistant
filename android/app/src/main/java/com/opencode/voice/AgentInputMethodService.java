@@ -54,6 +54,7 @@ public final class AgentInputMethodService extends InputMethodService {
 
     @Override
     public boolean onEvaluateInputViewShown() {
+        super.onEvaluateInputViewShown();
         return false;
     }
 
