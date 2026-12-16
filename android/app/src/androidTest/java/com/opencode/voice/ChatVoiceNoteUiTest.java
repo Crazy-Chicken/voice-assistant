@@ -87,8 +87,8 @@ public class ChatVoiceNoteUiTest {
             Thread.sleep(260L);
             scenario.onActivity(activity -> {
                 try {
-                    assertTrue("microphone button should grow while recording",
-                            send(activity).getScaleX() > 1.01f);
+                    assertTrue("microphone button should grow beyond the input bar while recording",
+                            send(activity).getScaleX() > 1.5f);
                     float startX = 1_000f;
                     float thresholdPx = 100f * activity.getResources()
                             .getDisplayMetrics().density;

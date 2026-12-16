@@ -468,10 +468,10 @@ public class MainActivity extends AppCompatActivity
         // The recording wave lives in the root overlay, so its rings can freely
         // extend far outside the input bar while staying centered on the button.
         chatRecordWave = new VoiceWaveRingView(this);
-        chatRecordWave.setCoreRadiusDp(31f);
-        chatRecordWave.setReach(3.3f);
+        chatRecordWave.setCoreRadiusDp(42f);
+        chatRecordWave.setReach(3.0f);
         FrameLayout.LayoutParams waveLp =
-                new FrameLayout.LayoutParams(dp(240), dp(240));
+                new FrameLayout.LayoutParams(dp(260), dp(260));
         waveLp.gravity = Gravity.TOP | Gravity.START;
         root.addView(chatRecordWave, waveLp);
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
@@ -1047,7 +1047,9 @@ public class MainActivity extends AppCompatActivity
         }
         if (chatSendButton != null) {
             chatSendButton.setPressed(true);
-            chatSendButton.animate().scaleX(1.16f).scaleY(1.16f)
+            // Enlarged beyond the input bar height so the button stays visible
+            // around the finger while recording.
+            chatSendButton.animate().scaleX(1.78f).scaleY(1.78f)
                     .setDuration(170L).start();
         }
         startChatRecordTimer();
