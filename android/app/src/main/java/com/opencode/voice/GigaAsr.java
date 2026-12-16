@@ -52,6 +52,7 @@ public final class GigaAsr {
     public static void warmUp(Context context) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
+        if (!SpeechInput.useGigaAm(app)) return;
         synchronized (WARMUP_LOCK) {
             if (warmupStarted || recognizer != null) return;
             warmupStarted = true;
@@ -86,6 +87,26 @@ public final class GigaAsr {
                 warmupStarted = false;
             }
         }
+    }
+
+    /**
+     * Frees the loaded GigaAM model and deletes its extracted copy, e.g. when
+     * the user switches to the lightweight Vosk-only decoder on a weak phone.
+     */
+    public static void disable(Context context) {
+        release();
+        if (context == null) return;
+        final Context app = context.getApplicationContext();
+        Thread thread = new Thread(() -> {
+            synchronized (LOCK) {
+                // The user may already have switched back to GigaAM.
+                if (SpeechInput.useGigaAm(app)) return;
+                File extracted = new File(new File(app.getFilesDir(), "asr"), "gigaam");
+                deleteTree(extracted);
+            }
+        }, "gigaam-cleanup");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     public static boolean isLoaded() {

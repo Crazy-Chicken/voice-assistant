@@ -4,13 +4,17 @@ import android.content.Context;
 
 /**
  * Voice input facade. By default offline Vosk recognition with the bundled
- * Russian model is used. If the active provider has provider speech
- * recognition enabled and configured, a cloud recorder implementing the same
- * callbacks is returned instead.
+ * Russian model is used, optionally followed by GigaAM v3 final decoding
+ * (configurable: GigaAM + Vosk or lightweight Vosk-only). If the active
+ * provider has provider speech recognition enabled and configured, a cloud
+ * recorder implementing the same callbacks is returned instead.
  */
 public interface SpeechInput {
     String PREF_PAUSE_MS = "voicePauseMs";
     String PREF_SMART_ENDPOINT = "smartEndpoint";
+    String PREF_LOCAL_DECODER = "localAsrDecoder";
+    String LOCAL_DECODER_GIGAAM = "gigaam";
+    String LOCAL_DECODER_VOSK = "vosk";
     long DEFAULT_PAUSE_MS = 8_000L;
 
     static long pauseMs(android.content.Context context) {
@@ -24,6 +28,24 @@ public interface SpeechInput {
         android.content.SharedPreferences prefs = context.getApplicationContext()
                 .getSharedPreferences("opencode_voice", android.content.Context.MODE_PRIVATE);
         return prefs.getBoolean(PREF_SMART_ENDPOINT, true);
+    }
+
+    /**
+     * Local decoding mode. GigaAM v3 + Vosk gives the most accurate final
+     * transcript; Vosk-only is the lightweight mode for weaker phones.
+     */
+    static String localDecoder(android.content.Context context) {
+        android.content.SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences("opencode_voice", android.content.Context.MODE_PRIVATE);
+        return normalizeLocalDecoder(prefs.getString(PREF_LOCAL_DECODER, LOCAL_DECODER_GIGAAM));
+    }
+
+    static String normalizeLocalDecoder(String value) {
+        return LOCAL_DECODER_VOSK.equals(value) ? LOCAL_DECODER_VOSK : LOCAL_DECODER_GIGAAM;
+    }
+
+    static boolean useGigaAm(android.content.Context context) {
+        return LOCAL_DECODER_GIGAAM.equals(localDecoder(context));
     }
 
     interface Listener {

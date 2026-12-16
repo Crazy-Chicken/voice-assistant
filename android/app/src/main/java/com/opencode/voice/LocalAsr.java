@@ -57,7 +57,7 @@ public final class LocalAsr {
                     warmupStarted = false;
                 }
             }
-            GigaAsr.warmUp(app);
+            if (SpeechInput.useGigaAm(app)) GigaAsr.warmUp(app);
         }, "vosk-warmup");
         thread.setDaemon(true);
         thread.start();
@@ -198,12 +198,14 @@ public final class LocalAsr {
         if (pcmFile == null || !pcmFile.isFile()) {
             throw new Exception("аудиофайл для распознавания не найден");
         }
-        try {
-            String accurate = GigaAsr.transcribePcmFile(context, pcmFile);
-            if (accurate != null && !accurate.trim().isEmpty()) return accurate.trim();
-        } catch (Throwable error) {
-            Log.w("VoiceAssistant", "GigaAM file transcription failed, falling back to Vosk: "
-                    + errorText(error));
+        if (SpeechInput.useGigaAm(context)) {
+            try {
+                String accurate = GigaAsr.transcribePcmFile(context, pcmFile);
+                if (accurate != null && !accurate.trim().isEmpty()) return accurate.trim();
+            } catch (Throwable error) {
+                Log.w("VoiceAssistant", "GigaAM file transcription failed, falling back to Vosk: "
+                        + errorText(error));
+            }
         }
         Model loaded = getModel(context);
         Recognizer recognizer = null;

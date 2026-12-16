@@ -105,7 +105,8 @@ public final class VoskSpeechInput implements SpeechInput {
         boolean speechStarted = false;
         String lastPartial = "";
         StringBuilder transcript = new StringBuilder();
-        ByteArrayOutputStream recordedPcm = new ByteArrayOutputStream();
+        boolean useGigaAm = SpeechInput.useGigaAm(context);
+        ByteArrayOutputStream recordedPcm = useGigaAm ? new ByteArrayOutputStream() : null;
         long lastLevelAt = 0L;
         long effectiveSilence = silenceMs;
         boolean smartEndpoint = SpeechInput.smartEndpoint(context);
@@ -154,7 +155,7 @@ public final class VoskSpeechInput implements SpeechInput {
                 int read = record.read(buffer, 0, buffer.length);
                 if (read < 0) throw new Exception("ошибка чтения микрофона");
                 if (read == 0) continue;
-                recordedPcm.write(buffer, 0, read);
+                if (recordedPcm != null) recordedPcm.write(buffer, 0, read);
                 long now = System.currentTimeMillis();
                 double rms = rms(buffer, read);
                 endpointDetector.onFrame(now, rms);
@@ -217,7 +218,8 @@ public final class VoskSpeechInput implements SpeechInput {
                     if (isCurrent(requestGeneration)) listener.onEndOfSpeech();
                 });
             }
-            if (speechStarted && recordedPcm.size() >= 3200) {
+            if (useGigaAm && speechStarted && recordedPcm != null
+                    && recordedPcm.size() >= 3200) {
                 try {
                     String accurate = GigaAsr.transcribePcm(context,
                             recordedPcm.toByteArray(), LocalAsr.SAMPLE_RATE);

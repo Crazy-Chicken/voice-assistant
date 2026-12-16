@@ -4,9 +4,11 @@ import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.Assert.assertTrue;
 
@@ -77,11 +79,13 @@ public class SettingsUiTest {
         SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
         String oldSource = prefs.getString("ttsSource", null);
         String oldVoice = prefs.getString(LocalTts.PREF_VOICE, null);
+        String oldDecoder = prefs.getString(SpeechInput.PREF_LOCAL_DECODER, null);
         boolean hadMigrationFlag = prefs.contains("sileroDefaultApplied");
         boolean oldMigrationFlag = prefs.getBoolean("sileroDefaultApplied", false);
         prefs.edit()
                 .putString("ttsSource", TtsManager.SOURCE_LOCAL)
                 .putString(LocalTts.PREF_VOICE, "irina")
+                .putString(SpeechInput.PREF_LOCAL_DECODER, SpeechInput.LOCAL_DECODER_GIGAAM)
                 .putBoolean("sileroDefaultApplied", true)
                 .apply();
         try (ActivityScenario<SettingsActivity> scenario =
@@ -102,13 +106,47 @@ public class SettingsUiTest {
                     .perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("Умное завершение речи"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Декодер речи: GigaAM v3 (высокое качество)"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
         } finally {
-            if (oldSource == null) prefs.edit().remove("ttsSource").apply();
-            else prefs.edit().putString("ttsSource", oldSource).apply();
-            if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).apply();
-            else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).apply();
-            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).apply();
-            else prefs.edit().remove("sileroDefaultApplied").apply();
+            if (oldSource == null) prefs.edit().remove("ttsSource").commit();
+            else prefs.edit().putString("ttsSource", oldSource).commit();
+            if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).commit();
+            else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).commit();
+            if (oldDecoder == null) prefs.edit().remove(SpeechInput.PREF_LOCAL_DECODER).commit();
+            else prefs.edit().putString(SpeechInput.PREF_LOCAL_DECODER, oldDecoder).commit();
+            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).commit();
+            else prefs.edit().remove("sileroDefaultApplied").commit();
+        }
+    }
+
+    @Test
+    public void localDecoderCanBeSwitchedToLightweightVosk() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        String oldDecoder = prefs.getString(SpeechInput.PREF_LOCAL_DECODER, null);
+        prefs.edit().putString(SpeechInput.PREF_LOCAL_DECODER,
+                SpeechInput.LOCAL_DECODER_GIGAAM).apply();
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 2) {
+                    tabs.getTabAt(2).select();
+                }
+            });
+            onView(withText("Декодер речи: GigaAM v3 (высокое качество)"))
+                    .perform(scrollTo()).perform(click());
+            onView(withText("Только Vosk · лёгкий режим для слабых телефонов"))
+                    .perform(click());
+            assertTrue("lightweight decoder should persist",
+                    SpeechInput.LOCAL_DECODER_VOSK.equals(SpeechInput.localDecoder(context)));
+            onView(allOf(withText("Декодер речи: только Vosk (лёгкий режим)"),
+                    isAssignableFrom(android.widget.Button.class)))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+        } finally {
+            if (oldDecoder == null) prefs.edit().remove(SpeechInput.PREF_LOCAL_DECODER).commit();
+            else prefs.edit().putString(SpeechInput.PREF_LOCAL_DECODER, oldDecoder).commit();
         }
     }
 
@@ -117,7 +155,7 @@ public class SettingsUiTest {
         Context context = ApplicationProvider.getApplicationContext();
         SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
         String oldStyle = prefs.getString(SubtitlePreferences.PREF, null);
-        prefs.edit().putString(SubtitlePreferences.PREF, SubtitlePreferences.BLOCK).apply();
+        prefs.edit().putString(SubtitlePreferences.PREF, SubtitlePreferences.BLOCK).commit();
         try (ActivityScenario<SettingsActivity> scenario =
                      ActivityScenario.launch(SettingsActivity.class)) {
             scenario.onActivity(activity -> {
@@ -132,8 +170,8 @@ public class SettingsUiTest {
             assertTrue("subtitle style should persist",
                     SubtitlePreferences.TICKER.equals(SubtitlePreferences.get(context)));
         } finally {
-            if (oldStyle == null) prefs.edit().remove(SubtitlePreferences.PREF).apply();
-            else prefs.edit().putString(SubtitlePreferences.PREF, oldStyle).apply();
+            if (oldStyle == null) prefs.edit().remove(SubtitlePreferences.PREF).commit();
+            else prefs.edit().putString(SubtitlePreferences.PREF, oldStyle).commit();
         }
     }
 

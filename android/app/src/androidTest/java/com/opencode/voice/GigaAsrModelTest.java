@@ -50,6 +50,36 @@ public class GigaAsrModelTest {
         assertTrue(viaLocalAsr, viaLocalAsr.toLowerCase(Locale.ROOT).contains("лукоморья"));
     }
 
+    @Test
+    public void lightweightVoskDecoderSkipsGigaAm() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        Context testContext = InstrumentationRegistry.getInstrumentation().getContext();
+        android.content.SharedPreferences prefs = context.getSharedPreferences(
+                "opencode_voice", Context.MODE_PRIVATE);
+        String oldDecoder = prefs.getString(SpeechInput.PREF_LOCAL_DECODER, null);
+        prefs.edit().putString(SpeechInput.PREF_LOCAL_DECODER,
+                SpeechInput.LOCAL_DECODER_VOSK).apply();
+        try {
+            byte[] pcm = readWavPcm(testContext.getAssets().open("gigaam_example.bin"));
+            java.io.File pcmFile = new java.io.File(context.getCacheDir(), "vosk_example.pcm");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(pcmFile)) {
+                out.write(pcm);
+            }
+            String text = LocalAsr.transcribePcm(context, pcmFile, "ru");
+            Log.i(TAG, "Vosk-only decoded: " + text);
+            assertFalse(text.trim().isEmpty());
+            assertFalse("Vosk-only mode should not use GigaAM punctuation: " + text,
+                    text.contains(",") || text.contains("."));
+            assertTrue(text, text.toLowerCase(Locale.ROOT).contains("лукоморья"));
+        } finally {
+            if (oldDecoder == null) {
+                prefs.edit().remove(SpeechInput.PREF_LOCAL_DECODER).commit();
+            } else {
+                prefs.edit().putString(SpeechInput.PREF_LOCAL_DECODER, oldDecoder).commit();
+            }
+        }
+    }
+
     private static byte[] readWavPcm(InputStream raw) throws Exception {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(raw))) {
             in.readInt();

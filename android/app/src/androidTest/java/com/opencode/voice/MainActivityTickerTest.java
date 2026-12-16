@@ -98,14 +98,14 @@ public class MainActivityTickerTest {
             assertEquals(phrase.length(), maxPosition, 1.0f);
             assertEquals(phrase.length(), maxBlockPosition, 1.0f);
         } finally {
-            if (oldSource == null) prefs.edit().remove("ttsSource").apply();
-            else prefs.edit().putString("ttsSource", oldSource).apply();
-            if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).apply();
-            else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).apply();
-            if (oldStyle == null) prefs.edit().remove(SubtitlePreferences.PREF).apply();
-            else prefs.edit().putString(SubtitlePreferences.PREF, oldStyle).apply();
-            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).apply();
-            else prefs.edit().remove("sileroDefaultApplied").apply();
+            if (oldSource == null) prefs.edit().remove("ttsSource").commit();
+            else prefs.edit().putString("ttsSource", oldSource).commit();
+            if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).commit();
+            else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).commit();
+            if (oldStyle == null) prefs.edit().remove(SubtitlePreferences.PREF).commit();
+            else prefs.edit().putString(SubtitlePreferences.PREF, oldStyle).commit();
+            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).commit();
+            else prefs.edit().remove("sileroDefaultApplied").commit();
         }
     }
 }

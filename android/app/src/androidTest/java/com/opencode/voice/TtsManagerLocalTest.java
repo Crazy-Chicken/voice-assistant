@@ -80,8 +80,8 @@ public class TtsManagerLocalTest {
             if (manager != null) {
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(manager::shutdown);
             }
-            if (oldSource == null) prefs.edit().remove("ttsSource").apply();
-            else prefs.edit().putString("ttsSource", oldSource).apply();
+            if (oldSource == null) prefs.edit().remove("ttsSource").commit();
+            else prefs.edit().putString("ttsSource", oldSource).commit();
         }
     }
 
@@ -168,12 +168,12 @@ public class TtsManagerLocalTest {
 
         } finally {
             InstrumentationRegistry.getInstrumentation().runOnMainSync(manager::shutdown);
-            if (oldSource == null) prefs.edit().remove("ttsSource").apply();
-            else prefs.edit().putString("ttsSource", oldSource).apply();
-            if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).apply();
-            else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).apply();
-            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).apply();
-            else prefs.edit().remove("sileroDefaultApplied").apply();
+            if (oldSource == null) prefs.edit().remove("ttsSource").commit();
+            else prefs.edit().putString("ttsSource", oldSource).commit();
+            if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).commit();
+            else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).commit();
+            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).commit();
+            else prefs.edit().remove("sileroDefaultApplied").commit();
         }
     }
 }

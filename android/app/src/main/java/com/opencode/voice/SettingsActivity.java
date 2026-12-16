@@ -105,6 +105,7 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton ttsEngineButton;
     private MaterialButton ttsVoiceButton;
     private MaterialButton sttSourceButton;
+    private MaterialButton localDecoderButton;
     private MaterialButton sttProviderModelButton;
     private MaterialButton ttsSourceButton;
     private MaterialButton ttsProviderModelButton;
@@ -982,9 +983,14 @@ public class SettingsActivity extends AppCompatActivity {
         MaterialCardView sttCard = card();
         LinearLayout sttContent = cardContent(sttCard);
 
-        sttSourceButton = secondaryButton("Распознавание: Vosk (локально)");
+        sttSourceButton = secondaryButton("Распознавание: Локально (Vosk + GigaAM)");
         sttSourceButton.setOnClickListener(v -> showSttSourceDialog());
         sttContent.addView(sttSourceButton);
+
+        localDecoderButton = secondaryButton("");
+        updateLocalDecoderButton();
+        localDecoderButton.setOnClickListener(v -> showLocalDecoderDialog());
+        sttContent.addView(localDecoderButton);
 
         sttProviderModelButton = secondaryButton("Модель STT: не задана");
         sttProviderModelButton.setOnClickListener(v -> showProviderSpeechModelDialog(true));
@@ -992,7 +998,8 @@ public class SettingsActivity extends AppCompatActivity {
 
         speechRouteText = muted("");
         sttContent.addView(speechRouteText);
-        sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или недоступно, используется встроенный локальный Vosk с русской моделью внутри APK — полностью офлайн."));
+        sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или недоступно, работает локальное распознавание: Vosk даёт быстрые частичные результаты и определяет конец фразы, а декодер выбирает финальную расшифровку."));
+        sttContent.addView(muted("GigaAM v3 точнее и ставит пунктуацию, но требует больше памяти и процессора (~215 МБ модели). «Только Vosk» — лёгкий режим для слабых телефонов: быстрее и экономичнее, без загрузки GigaAM."));
         content.addView(sttCard);
 
         content.addView(sectionTitle("Окончание речи"));
@@ -1151,6 +1158,52 @@ public class SettingsActivity extends AppCompatActivity {
             voicePauseBlock.setVisibility(smart ? View.GONE : View.VISIBLE);
         }
         updateVoicePauseButton();
+    }
+
+    private void updateLocalDecoderButton() {
+        if (localDecoderButton == null) return;
+        boolean giga = SpeechInput.useGigaAm(this);
+        localDecoderButton.setText("Декодер речи: "
+                + (giga ? "GigaAM v3 (высокое качество)" : "только Vosk (лёгкий режим)"));
+    }
+
+    private String localRecognitionLabel() {
+        return SpeechInput.useGigaAm(this)
+                ? "Локально (Vosk + GigaAM)" : "Локально (Vosk, лёгкий режим)";
+    }
+
+    private String localRecognitionSummary() {
+        return SpeechInput.useGigaAm(this)
+                ? "локальный Vosk (частичные результаты и конец фразы) + GigaAM v3 (финальный декодер)"
+                : "локальный Vosk в лёгком режиме (без GigaAM)";
+    }
+
+    private void showLocalDecoderDialog() {
+        String[] labels = {
+                "GigaAM v3 + Vosk · высокое качество",
+                "Только Vosk · лёгкий режим для слабых телефонов"
+        };
+        int selected = SpeechInput.useGigaAm(this) ? 0 : 1;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Декодер локальной речи")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    boolean giga = which == 0;
+                    prefs.edit().putString(SpeechInput.PREF_LOCAL_DECODER,
+                            giga ? SpeechInput.LOCAL_DECODER_GIGAAM
+                                    : SpeechInput.LOCAL_DECODER_VOSK).apply();
+                    updateLocalDecoderButton();
+                    updateInputButtons();
+                    if (giga) {
+                        GigaAsr.warmUp(getApplicationContext());
+                        setStatus("Декодер речи: GigaAM v3 (высокое качество)");
+                    } else {
+                        GigaAsr.disable(getApplicationContext());
+                        setStatus("Декодер речи: только Vosk (лёгкий режим)");
+                    }
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void updateSubtitleStyleButton() {
@@ -3722,7 +3775,12 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void showSttSourceDialog() {
         ProviderStore.Provider provider = activeProvider();
-        String[] labels = {"Локальный Vosk (встроенная модель)", provider.name};
+        boolean giga = SpeechInput.useGigaAm(this);
+        String[] labels = {
+                giga ? "Локальное распознавание (Vosk + GigaAM)"
+                        : "Локальное распознавание (только Vosk)",
+                provider.name
+        };
         int selected = provider.supportsStt ? 1 : 0;
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Источник распознавания")
@@ -3737,7 +3795,7 @@ public class SettingsActivity extends AppCompatActivity {
                     providerStore.update(provider);
                     updateInputButtons();
                     setStatus("Распознавание: "
-                            + (provider.supportsStt ? provider.name : "Vosk (локально)"));
+                            + (provider.supportsStt ? provider.name : localRecognitionLabel()));
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
@@ -4512,8 +4570,9 @@ public class SettingsActivity extends AppCompatActivity {
 
         if (sttSourceButton != null) {
             sttSourceButton.setText("Распознавание: "
-                    + (providerStt ? provider.name : "Vosk (локально)"));
+                    + (providerStt ? provider.name : localRecognitionLabel()));
         }
+        if (localDecoderButton != null) updateLocalDecoderButton();
         if (sttProviderModelButton != null) {
             sttProviderModelButton.setVisibility(providerStt ? View.VISIBLE : View.GONE);
             sttProviderModelButton.setText("Модель STT: "
@@ -4527,10 +4586,10 @@ public class SettingsActivity extends AppCompatActivity {
             } else if (providerStt) {
                 speechRouteText.setText("Выбран провайдер " + provider.name
                         + ", но не хватает ключа или модели STT. Сейчас используется "
-                        + "локальный Vosk (встроенная модель ru 0.22).");
+                        + localRecognitionSummary() + ".");
             } else {
-                speechRouteText.setText("Источник: локальный Vosk · встроенная русская "
-                        + "модель ru 0.22 · работает полностью офлайн.");
+                speechRouteText.setText("Источник: " + localRecognitionSummary()
+                        + " · встроенные русские модели · работает полностью офлайн.");
             }
         }
 
