@@ -17,6 +17,8 @@ import androidx.core.content.ContextCompat;
 import org.vosk.Model;
 import org.vosk.Recognizer;
 
+import java.io.ByteArrayOutputStream;
+
 /**
  * Offline microphone recognition using the bundled Vosk model. It streams
  * 16 kHz mono PCM into Vosk on a worker thread, emits partial text and RMS
@@ -103,6 +105,7 @@ public final class VoskSpeechInput implements SpeechInput {
         boolean speechStarted = false;
         String lastPartial = "";
         StringBuilder transcript = new StringBuilder();
+        ByteArrayOutputStream recordedPcm = new ByteArrayOutputStream();
         long lastLevelAt = 0L;
         long effectiveSilence = silenceMs;
         boolean smartEndpoint = SpeechInput.smartEndpoint(context);
@@ -151,9 +154,11 @@ public final class VoskSpeechInput implements SpeechInput {
                 int read = record.read(buffer, 0, buffer.length);
                 if (read < 0) throw new Exception("ошибка чтения микрофона");
                 if (read == 0) continue;
+                recordedPcm.write(buffer, 0, read);
                 long now = System.currentTimeMillis();
                 double rms = rms(buffer, read);
-                float level = AudioLevelMeter.fromRms(rms);
+                endpointDetector.onFrame(now, rms);
+                float level = AudioLevelMeter.fromRms(rms, endpointDetector.getNoiseFloor());
                 if (now - lastLevelAt >= 50L) {
                     lastLevelAt = now;
                     final float value = level;
@@ -161,7 +166,6 @@ public final class VoskSpeechInput implements SpeechInput {
                         if (isCurrent(requestGeneration)) listener.onRmsChanged(value);
                     });
                 }
-                endpointDetector.onFrame(now, rms);
                 boolean endpoint = recognizer.acceptWaveForm(buffer, read);
                 if (endpoint) {
                     String result = LocalAsr.textOf(recognizer.getResult(), "text");
@@ -205,7 +209,7 @@ public final class VoskSpeechInput implements SpeechInput {
             if (!isCurrent(requestGeneration) || canceled) return;
             LocalAsr.appendText(transcript,
                     LocalAsr.textOf(recognizer.getFinalResult(), "text"));
-            final String result = transcript.toString().trim();
+            String result = transcript.toString().trim();
             long duration = System.currentTimeMillis() - startedAt;
             if (speechStarted && !announcedEnd) {
                 announcedEnd = true;
@@ -213,14 +217,28 @@ public final class VoskSpeechInput implements SpeechInput {
                     if (isCurrent(requestGeneration)) listener.onEndOfSpeech();
                 });
             }
+            if (speechStarted && recordedPcm.size() >= 3200) {
+                try {
+                    String accurate = GigaAsr.transcribePcm(context,
+                            recordedPcm.toByteArray(), LocalAsr.SAMPLE_RATE);
+                    if (!isCurrent(requestGeneration) || canceled) return;
+                    if (accurate != null && !accurate.trim().isEmpty()) {
+                        result = accurate.trim();
+                    }
+                } catch (Throwable error) {
+                    Log.w(TAG, "GigaAM live transcription failed, keeping Vosk: "
+                            + LocalAsr.errorText(error));
+                }
+            }
             if (result.isEmpty()) {
                 fail(requestGeneration, "Речь не распознана");
                 return;
             }
+            final String finalResult = result;
             active = false;
             mainHandler.post(() -> {
                 if (requestGeneration == generation && !canceled) {
-                    listener.onResult(result, duration);
+                    listener.onResult(finalResult, duration);
                 }
             });
         } catch (Throwable error) {

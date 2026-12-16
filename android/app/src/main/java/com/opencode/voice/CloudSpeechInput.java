@@ -146,7 +146,8 @@ public class CloudSpeechInput implements SpeechInput {
             pcm.write(buffer, 0, read);
             long now = System.currentTimeMillis();
             double rms = rms(buffer, read);
-            float level = AudioLevelMeter.fromRms(rms);
+            endpointDetector.onFrame(now, rms);
+            float level = AudioLevelMeter.fromRms(rms, endpointDetector.getNoiseFloor());
             if (now - lastLevelAt >= 50) {
                 lastLevelAt = now;
                 mainHandler.post(() -> {
@@ -155,7 +156,6 @@ public class CloudSpeechInput implements SpeechInput {
                     }
                 });
             }
-            endpointDetector.onFrame(now, rms);
             if (endpointDetector.isSpeechStarted() && !speechStarted) {
                 speechStarted = true;
                 mainHandler.post(() -> {

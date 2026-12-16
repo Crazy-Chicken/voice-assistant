@@ -15,7 +15,8 @@ Android-приложение `com.opencode.voice` с отображаемым и
   `temperature`, `top_p`, `top_k`; неподдерживаемые скрываются;
 - ключи API шифруются Android Keystore (AES-GCM) и не лежат в открытом виде;
 - системное распознавание Android `SpeechRecognizer` и Android TTS;
-- локальное распознавание речи Vosk (русская модель в APK) и офлайн-озвучка:
+- локальное распознавание речи: Vosk (partial/endpointing) + GigaAM v3 CTC
+  int8 (MIT, пунктуация, финальная расшифровка, файлы/видео) и офлайн-озвучка:
   Silero TTS v5.6 на ONNX Runtime (5 голосов 48 кГц: «Ксения», «Ксения-2»,
   «Бая», «Айдар», «Евгений», умная нормализация текста и ударения) + старые
   голоса Piper 1.5 FP32 («Ирина», «Денис», «Дмитрий», «Руслан»); Android TTS
@@ -75,9 +76,11 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`.
 `onnxruntime-android-1.28.2.aar` (общая ORT 1.28.2 для sherpa-onnx и Silero) и
 `piper-phonemize-1.6.1.aar`. Русские Piper-модели — в
 `app/src/main/assets/piper`, Silero v5.6 ONNX-модели и словари — в
-`app/src/main/assets/silero`. Сборка ограничена `arm64-v8a`; модели Vosk,
-Piper, Silero и espeak-ng извлекаются в приватную папку приложения при первом
-использовании.
+`app/src/main/assets/silero`, GigaAM v3 CTC int8 — в
+`app/src/main/assets/asr/gigaam` (модель разбита на три части <100 МБ для
+GitHub). Сборка ограничена `arm64-v8a`; модели Vosk, GigaAM, Piper, Silero и
+espeak-ng извлекаются в приватную папку приложения при первом использовании.
+Debug-APK ~612 МБ.
 
 ## Release-подпись
 
@@ -122,7 +125,8 @@ adb shell pm grant com.opencode.voice android.permission.ACCESS_FINE_LOCATION
 
 ```text
 MainActivity / SettingsActivity / VoiceSessionService
-  ├─ SpeechInput.create → VoskSpeechInput или CloudSpeechInput
+  ├─ SpeechInput.create → VoskSpeechInput (Vosk + GigaAsr) или CloudSpeechInput
+  ├─ GigaAsr → GigaAM v3 (sherpa-onnx) для финальной речи/файлов/видео
   ├─ AgentEngine → ProviderClient → OpenAI-совместимый API
   ├─ ProviderStore + SecureKeyStore → провайдеры и зашифрованные ключи
   ├─ McpManager → встроенные инструменты / внешний HTTP MCP

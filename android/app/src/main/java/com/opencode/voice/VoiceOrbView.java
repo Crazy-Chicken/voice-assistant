@@ -93,6 +93,9 @@ public class VoiceOrbView extends View {
         // Speech envelope. Neural TTS feeds real playback RMS through
         // setLevel(); the synthetic component keeps the motion alive between
         // words and for Android TTS, where no playback session is exposed.
+        // During listening the same envelope is driven by the gated microphone
+        // level, so the wave rings react to the user's voice instead of
+        // trembling on room noise.
         float speech = 0f;
         if (state == State.SPEAKING) {
             float t = now / 1000f;
@@ -102,6 +105,8 @@ public class VoiceOrbView extends View {
                     + 0.08f * (float) Math.sin(t * 9.7f + 0.6f);
             synthetic = Math.max(0f, Math.min(1f, synthetic));
             speech = Math.min(1f, Math.max(visualLevel, synthetic * 0.72f));
+        } else if (state == State.LISTENING) {
+            speech = visualLevel;
         }
 
         float energy = 0.35f;
@@ -134,35 +139,45 @@ public class VoiceOrbView extends View {
         if (state == State.SPEAKING) {
             orbRadius = base * (1.012f + 0.045f * speech);
         } else if (state == State.LISTENING) {
-            orbRadius = base * (1.0f + 0.04f * Math.max(visualLevel, 0.12f));
+            orbRadius = base * (1.0f + 0.035f * speech);
         }
 
         // Response waves: soft, breathing sine rings. They expand outward and
-        // change depth with the playback level, which makes the orb feel like
-        // it has volume instead of a flat looping outline.
-        if (state == State.SPEAKING) {
-            int speakingAccent = lighten(accent, 0.35f);
-            float t = now / 1000f;
-
-            // Three clean rings close to the orb. Fewer, smoother lines read
-            // as volume; many overlapping waves turn into visual noise.
-            for (int i = 0; i < 3; i++) {
-                float drift = (t * 0.18f + i * 0.24f) % 1f;
-                float radius = orbRadius * (1.035f + i * 0.095f + drift * 0.07f);
-                float amplitude = orbRadius * (0.010f + 0.034f * speech)
-                        * (0.55f + 0.45f * (float) Math.sin(t * 1.8f + i * 1.4f));
-                int alpha = (int) (135f * (1f - drift) * (0.45f + 0.55f * speech));
-                drawSineRing(canvas, cx, cy, radius, amplitude, t * 1.6f + i * 0.9f,
-                        withAlpha(speakingAccent, Math.max(22, alpha)), 1.7f);
+        // change depth with speech (or the user's microphone level while
+        // listening), making the orb feel like it has volume.
+        if (state == State.SPEAKING || state == State.LISTENING) {
+            boolean listening = state == State.LISTENING;
+            float level = speech;
+            if (!listening || level > 0.02f) {
+                int waveAccent = lighten(accent, listening ? 0.30f : 0.35f);
+                float t = now / 1000f;
+                for (int i = 0; i < 3; i++) {
+                    float drift = (t * (listening ? 0.23f : 0.18f) + i * 0.24f) % 1f;
+                    float radius = orbRadius * (1.035f + i * 0.095f
+                            + drift * (listening ? 0.10f : 0.07f));
+                    float amplitude = orbRadius
+                            * ((listening ? 0.006f : 0.010f)
+                            + (listening ? 0.050f : 0.034f) * level)
+                            * (0.55f + 0.45f * (float) Math.sin(t * 1.8f + i * 1.4f));
+                    int alpha = (int) ((listening ? 155f : 135f) * (1f - drift)
+                            * ((listening ? 0.22f : 0.45f)
+                            + (listening ? 0.78f : 0.55f) * level));
+                    drawSineRing(canvas, cx, cy, radius, amplitude, t * 1.6f + i * 0.9f,
+                            withAlpha(waveAccent, Math.max(listening ? 8 : 22, alpha)),
+                            listening ? 1.9f : 1.7f);
+                }
+                float drift = (t * (listening ? 0.16f : 0.12f)) % 1f;
+                float radius = orbRadius * (1.30f + drift * (listening ? 0.18f : 0.14f));
+                float amplitude = orbRadius
+                        * ((listening ? 0.004f : 0.008f)
+                        + (listening ? 0.036f : 0.022f) * level);
+                int alpha = (int) ((listening ? 68f : 55f) * (1f - drift)
+                        * ((listening ? 0.16f : 0.35f)
+                        + (listening ? 0.84f : 0.65f) * level));
+                drawSineRing(canvas, cx, cy, radius, amplitude, t * 1.2f,
+                        withAlpha(waveAccent, Math.max(listening ? 5 : 10, alpha)),
+                        listening ? 1.5f : 1.3f);
             }
-
-            // One wide, very soft echo ring suggests air being pushed out.
-            float drift = (t * 0.12f) % 1f;
-            float radius = orbRadius * (1.30f + drift * 0.14f);
-            float amplitude = orbRadius * (0.008f + 0.022f * speech);
-            int alpha = (int) (55f * (1f - drift) * (0.35f + 0.65f * speech));
-            drawSineRing(canvas, cx, cy, radius, amplitude, t * 1.2f,
-                    withAlpha(speakingAccent, Math.max(10, alpha)), 1.3f);
         }
 
         // Main orb.
@@ -238,30 +253,8 @@ public class VoiceOrbView extends View {
         // Microphone glyph. It breathes with the input/playback level too.
         float micScale = (base / 46f) * (1f
                 + (state == State.SPEAKING ? 0.055f * speech
-                : state == State.LISTENING ? 0.04f * Math.max(visualLevel, 0.12f) : 0f));
+                : state == State.LISTENING ? 0.04f * speech : 0f));
         drawMic(canvas, cx, cy, micScale, state == State.ERROR ? error : onPrimary);
-
-        // Recognition wave: radial bars driven by the real microphone level.
-        if (state == State.LISTENING) {
-            int bars = 32;
-            float step = (float) (Math.PI * 2 / bars);
-            stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeCap(Paint.Cap.ROUND);
-            float level = Math.max(visualLevel, 0.22f);
-            for (int i = 0; i < bars; i++) {
-                float angle = step * i;
-                float wave = 0.35f + 0.65f * (float) Math.abs(Math.sin(now / 145f + i * 0.55f));
-                float height = base * (0.10f + level * 0.64f * wave);
-                float inner = base * 0.84f;
-                float sx = cx + (float) Math.cos(angle) * inner;
-                float sy = cy + (float) Math.sin(angle) * inner;
-                float ex = cx + (float) Math.cos(angle) * (inner + height);
-                float ey = cy + (float) Math.sin(angle) * (inner + height);
-                stroke.setStrokeWidth(dp(2.5f));
-                stroke.setColor(withAlpha(accent, 135 + (int) (110 * wave)));
-                canvas.drawLine(sx, sy, ex, ey, stroke);
-            }
-        }
 
         postInvalidateOnAnimation();
     }
