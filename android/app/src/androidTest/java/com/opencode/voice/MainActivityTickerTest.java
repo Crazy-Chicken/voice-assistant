@@ -26,9 +26,12 @@ public class MainActivityTickerTest {
         String oldSource = prefs.getString("ttsSource", null);
         String oldVoice = prefs.getString(LocalTts.PREF_VOICE, null);
         String oldStyle = prefs.getString(SubtitlePreferences.PREF, null);
+        boolean hadMigrationFlag = prefs.contains("sileroDefaultApplied");
+        boolean oldMigrationFlag = prefs.getBoolean("sileroDefaultApplied", false);
         prefs.edit()
                 .putString("ttsSource", TtsManager.SOURCE_LOCAL)
-                .putString(LocalTts.PREF_VOICE, "irina")
+                .putString(LocalTts.PREF_VOICE, "xenia")
+                .putBoolean("sileroDefaultApplied", true)
                 .putString(SubtitlePreferences.PREF, SubtitlePreferences.BLOCK)
                 .apply();
         final String phrase = "Первое предложение проверяет синхронную бегущую строку. "
@@ -101,6 +104,8 @@ public class MainActivityTickerTest {
             else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).apply();
             if (oldStyle == null) prefs.edit().remove(SubtitlePreferences.PREF).apply();
             else prefs.edit().putString(SubtitlePreferences.PREF, oldStyle).apply();
+            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).apply();
+            else prefs.edit().remove("sileroDefaultApplied").apply();
         }
     }
 }

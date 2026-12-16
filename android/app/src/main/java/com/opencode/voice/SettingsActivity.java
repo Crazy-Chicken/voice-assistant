@@ -976,7 +976,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void buildVoicePage(FrameLayout container) {
         LinearLayout content = newPage(container);
-        content.addView(muted("Локальное распознавание и озвучка Piper работают офлайн на моделях внутри APK. Модели провайдерских STT/TTS выбираются из /models по типу transcription/speech, голоса — из конфига модели или встроенного списка; если ничего не найдено, можно ввести вручную."));
+        content.addView(muted("Локальное распознавание и озвучка Silero/Piper работают офлайн на моделях внутри APK. Модели провайдерских STT/TTS выбираются из /models по типу transcription/speech, голоса — из конфига модели или встроенного списка; если ничего не найдено, можно ввести вручную."));
 
         content.addView(sectionTitle("Распознавание речи"));
         MaterialCardView sttCard = card();
@@ -1024,7 +1024,7 @@ public class SettingsActivity extends AppCompatActivity {
         MaterialCardView ttsCard = card();
         LinearLayout ttsContent = cardContent(ttsCard);
 
-        ttsSourceButton = secondaryButton("Озвучивание: Локальная нейросеть (Piper)");
+        ttsSourceButton = secondaryButton("Озвучивание: Локальная нейросеть");
         ttsSourceButton.setOnClickListener(v -> showTtsSourceDialog());
         ttsContent.addView(ttsSourceButton);
 
@@ -1038,7 +1038,7 @@ public class SettingsActivity extends AppCompatActivity {
 
         localTtsGroup = new LinearLayout(this);
         localTtsGroup.setOrientation(LinearLayout.VERTICAL);
-        localVoiceButton = secondaryButton("Голос: Ирина · женский · нейросеть");
+        localVoiceButton = secondaryButton("Голос: Ксения · женский · нейросеть Silero v5.6");
         localVoiceButton.setOnClickListener(v -> showLocalTtsVoiceDialog());
         localTtsGroup.addView(localVoiceButton);
         ttsContent.addView(localTtsGroup);
@@ -1087,7 +1087,7 @@ public class SettingsActivity extends AppCompatActivity {
 
         ttsRouteText = muted("");
         ttsContent.addView(ttsRouteText);
-        ttsContent.addView(muted("Локальная нейросеть Piper работает офлайн на встроенных русских голосах. Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если выбранный источник недоступен или вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
+        ttsContent.addView(muted("Локальные нейросети Silero v5.6 и Piper работают офлайн на встроенных русских голосах. Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если выбранный источник недоступен или вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
         content.addView(ttsCard);
 
         content.addView(sectionTitle("Субтитры голосового режима"));
@@ -3746,7 +3746,7 @@ public class SettingsActivity extends AppCompatActivity {
     private void showTtsSourceDialog() {
         ProviderStore.Provider provider = activeProvider();
         String current = currentTtsSource();
-        String[] labels = {"Локальная нейросеть (Piper, офлайн)", "Android TTS", provider.name};
+        String[] labels = {"Локальная нейросеть (Silero / Piper, офлайн)", "Android TTS", provider.name};
         int selected = TtsManager.SOURCE_PROVIDER.equals(current) ? 2
                 : TtsManager.SOURCE_ANDROID.equals(current) ? 1 : 0;
         new MaterialAlertDialogBuilder(this)
@@ -3772,7 +3772,7 @@ public class SettingsActivity extends AppCompatActivity {
                     if (tts != null) tts.selectSource(selectedSource);
                     updateInputButtons();
                     updateTtsButtons();
-                    String label = which == 0 ? "Локальная нейросеть (Piper)"
+                    String label = which == 0 ? "Локальная нейросеть"
                             : which == 1 ? "Android TTS" : provider.name;
                     setStatus("Озвучивание: " + label);
                 })
@@ -4536,7 +4536,7 @@ public class SettingsActivity extends AppCompatActivity {
 
         if (ttsSourceButton != null) {
             String sourceLabel = providerTts ? provider.name
-                    : localTts ? "Локальная нейросеть (Piper)" : "Android TTS";
+                    : localTts ? "Локальная нейросеть" : "Android TTS";
             ttsSourceButton.setText("Озвучивание: " + sourceLabel);
         }
         if (ttsProviderModelButton != null) {
@@ -4576,7 +4576,7 @@ public class SettingsActivity extends AppCompatActivity {
             } else if (localTts) {
                 String voice = tts != null ? tts.getLocalVoiceLabel()
                         : LocalTts.voices().get(0).displayName();
-                ttsRouteText.setText("Источник: локальная нейросеть Piper · " + voice
+                ttsRouteText.setText("Источник: локальная нейросеть · " + voice
                         + " · встроенная русская модель · работает полностью офлайн. "
                         + "При ошибке автоматически используется Android TTS.");
             } else {

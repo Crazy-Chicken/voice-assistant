@@ -133,7 +133,7 @@ public class CloudSpeechInput implements SpeechInput {
         mainHandler.post(() -> {
             if (requestGeneration == generation && !canceled) listener.onReady();
         });
-        byte[] buffer = new byte[3200];
+        byte[] buffer = new byte[1600];
         while (!canceled && !stopRequested) {
             int read;
             try {
@@ -146,8 +146,8 @@ public class CloudSpeechInput implements SpeechInput {
             pcm.write(buffer, 0, read);
             long now = System.currentTimeMillis();
             double rms = rms(buffer, read);
-            float level = (float) Math.min(1.0, rms / 5000.0);
-            if (now - lastLevelAt >= 100) {
+            float level = AudioLevelMeter.fromRms(rms);
+            if (now - lastLevelAt >= 50) {
                 lastLevelAt = now;
                 mainHandler.post(() -> {
                     if (requestGeneration == generation && !canceled) {

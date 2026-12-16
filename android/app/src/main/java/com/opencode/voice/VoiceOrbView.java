@@ -106,7 +106,7 @@ public class VoiceOrbView extends View {
 
         float energy = 0.35f;
         if (state == State.LISTENING) {
-            energy = 0.55f + 0.45f * Math.max(visualLevel, 0.18f);
+            energy = 0.48f + 0.62f * Math.max(visualLevel, 0.18f);
         } else if (state == State.THINKING) {
             energy = 0.55f + 0.25f * (float) Math.sin((now % 1400L) / 1400f * Math.PI * 2);
         } else if (state == State.SPEAKING) {
@@ -133,6 +133,8 @@ public class VoiceOrbView extends View {
         float orbRadius = base;
         if (state == State.SPEAKING) {
             orbRadius = base * (1.012f + 0.045f * speech);
+        } else if (state == State.LISTENING) {
+            orbRadius = base * (1.0f + 0.04f * Math.max(visualLevel, 0.12f));
         }
 
         // Response waves: soft, breathing sine rings. They expand outward and
@@ -233,28 +235,30 @@ public class VoiceOrbView extends View {
             canvas.drawArc(arc, angle, 78f, false, stroke);
         }
 
-        // Microphone glyph. It breathes with the playback level too.
-        float micScale = (base / 46f) * (1f + (state == State.SPEAKING ? 0.055f * speech : 0f));
+        // Microphone glyph. It breathes with the input/playback level too.
+        float micScale = (base / 46f) * (1f
+                + (state == State.SPEAKING ? 0.055f * speech
+                : state == State.LISTENING ? 0.04f * Math.max(visualLevel, 0.12f) : 0f));
         drawMic(canvas, cx, cy, micScale, state == State.ERROR ? error : onPrimary);
 
         // Recognition wave: radial bars driven by the real microphone level.
         if (state == State.LISTENING) {
-            int bars = 28;
+            int bars = 32;
             float step = (float) (Math.PI * 2 / bars);
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setStrokeCap(Paint.Cap.ROUND);
-            float level = Math.max(visualLevel, 0.2f);
+            float level = Math.max(visualLevel, 0.22f);
             for (int i = 0; i < bars; i++) {
                 float angle = step * i;
-                float wave = 0.35f + 0.65f * (float) Math.abs(Math.sin(now / 160f + i * 0.55f));
-                float height = base * (0.06f + level * 0.34f * wave);
-                float inner = base * 0.86f;
+                float wave = 0.35f + 0.65f * (float) Math.abs(Math.sin(now / 145f + i * 0.55f));
+                float height = base * (0.10f + level * 0.64f * wave);
+                float inner = base * 0.84f;
                 float sx = cx + (float) Math.cos(angle) * inner;
                 float sy = cy + (float) Math.sin(angle) * inner;
                 float ex = cx + (float) Math.cos(angle) * (inner + height);
                 float ey = cy + (float) Math.sin(angle) * (inner + height);
-                stroke.setStrokeWidth(dp(2.2f));
-                stroke.setColor(withAlpha(accent, 125 + (int) (105 * wave)));
+                stroke.setStrokeWidth(dp(2.5f));
+                stroke.setColor(withAlpha(accent, 135 + (int) (110 * wave)));
                 canvas.drawLine(sx, sy, ex, ey, stroke);
             }
         }

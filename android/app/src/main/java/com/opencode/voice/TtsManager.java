@@ -202,8 +202,7 @@ public class TtsManager {
         localRate = Math.max(0.5f, Math.min(2.0f,
                 prefs.getFloat(LocalTts.PREF_RATE, LocalTts.DEFAULT_RATE)));
         pitch = prefs.getFloat("ttsPitch", 1.0f);
-        localVoiceId = LocalTts.findVoice(prefs.getString(LocalTts.PREF_VOICE,
-                LocalTts.DEFAULT_VOICE)).id;
+        localVoiceId = LocalTts.voiceFromPrefs(context).id;
         source = readSource();
     }
 
@@ -224,8 +223,7 @@ public class TtsManager {
         float savedLocalRate = Math.max(0.5f, Math.min(2.0f,
                 prefs.getFloat(LocalTts.PREF_RATE, LocalTts.DEFAULT_RATE)));
         float savedPitch = prefs.getFloat("ttsPitch", 1.0f);
-        String savedLocalVoice = LocalTts.findVoice(prefs.getString(LocalTts.PREF_VOICE,
-                LocalTts.DEFAULT_VOICE)).id;
+        String savedLocalVoice = LocalTts.voiceFromPrefs(context).id;
         String savedSource = readSource();
         boolean recreate = !savedEngine.equals(engine) || !savedVoice.equals(voice);
         boolean sourceChanged = !savedSource.equals(source);
@@ -966,6 +964,7 @@ public class TtsManager {
         localVoiceId = picked.id;
         LocalTts.saveVoice(context, picked.id);
         if (speaking) stop();
+        if (SOURCE_LOCAL.equals(source)) LocalTts.warmUp(context);
         notifyChanged();
     }
 

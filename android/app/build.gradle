@@ -90,4 +90,5 @@ dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
     implementation files('libs/sherpa-onnx-2.0.4.aar')
     implementation files('libs/piper-phonemize-1.6.1.aar')
+    implementation files('libs/onnxruntime-android-1.28.2.aar')
 }

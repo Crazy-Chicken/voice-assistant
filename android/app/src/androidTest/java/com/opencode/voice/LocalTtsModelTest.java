@@ -26,7 +26,7 @@ public class LocalTtsModelTest {
     @Test
     public void bundledRussianVoicesSynthesizeOffline() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
-        assertTrue(LocalTts.voices().size() >= 4);
+        assertTrue(LocalTts.voices().size() >= 9);
         for (LocalTts.Voice voice : LocalTts.voices()) {
             long started = System.currentTimeMillis();
             LocalTts.Audio audio = LocalTts.synthesize(context, voice.id,

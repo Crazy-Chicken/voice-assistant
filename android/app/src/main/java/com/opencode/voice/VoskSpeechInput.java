@@ -24,7 +24,7 @@ import org.vosk.Recognizer;
  */
 public final class VoskSpeechInput implements SpeechInput {
     private static final String TAG = "VoiceAssistant";
-    private static final int CHUNK_BYTES = 3_200;
+    private static final int CHUNK_BYTES = 1_600;
     private static final int MAX_RECORD_MS = 45_000;
 
     private final Context context;
@@ -153,8 +153,8 @@ public final class VoskSpeechInput implements SpeechInput {
                 if (read == 0) continue;
                 long now = System.currentTimeMillis();
                 double rms = rms(buffer, read);
-                float level = (float) Math.min(1.0, rms / 5_000.0);
-                if (now - lastLevelAt >= 100L) {
+                float level = AudioLevelMeter.fromRms(rms);
+                if (now - lastLevelAt >= 50L) {
                     lastLevelAt = now;
                     final float value = level;
                     mainHandler.post(() -> {

@@ -15,9 +15,11 @@ Android-приложение `com.opencode.voice` с отображаемым и
   `temperature`, `top_p`, `top_k`; неподдерживаемые скрываются;
 - ключи API шифруются Android Keystore (AES-GCM) и не лежат в открытом виде;
 - системное распознавание Android `SpeechRecognizer` и Android TTS;
-- локальное распознавание речи Vosk (русская модель в APK) и офлайн-озвучка
-  нейросетью Piper 1.5 в FP32 (4 голоса: «Ирина», «Денис», «Дмитрий»,
-  «Руслан»); Android TTS и провайдерский TTS остаются выбираемыми источниками;
+- локальное распознавание речи Vosk (русская модель в APK) и офлайн-озвучка:
+  Silero TTS v5.6 на ONNX Runtime (5 голосов 48 кГц: «Ксения», «Ксения-2»,
+  «Бая», «Айдар», «Евгений», умная нормализация текста и ударения) + старые
+  голоса Piper 1.5 FP32 («Ирина», «Денис», «Дмитрий», «Руслан»); Android TTS
+  и провайдерский TTS остаются выбираемыми источниками;
 - умное завершение речи (Vosk endpoint + адаптивный RMS-детектор + эвристика
   незаконченной фразы; ~1 с для законченной реплики, до ~2.5 с для
   незаконченной; можно вернуть фиксированную паузу тумблером);
@@ -69,10 +71,13 @@ export ANDROID_HOME=/path/to/android-sdk
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`.
 
-В `app/libs` лежат `sherpa-onnx-2.0.4.aar` и `piper-phonemize-1.6.1.aar`,
-русские Piper-модели — в `app/src/main/assets/piper`. Сборка ограничена
-`arm64-v8a`; модели Vosk, Piper и espeak-ng извлекаются в приватную папку
-приложения при первом использовании.
+В `app/libs` лежат `sherpa-onnx-2.0.4.aar` (без встроенной `libonnxruntime.so`),
+`onnxruntime-android-1.28.2.aar` (общая ORT 1.28.2 для sherpa-onnx и Silero) и
+`piper-phonemize-1.6.1.aar`. Русские Piper-модели — в
+`app/src/main/assets/piper`, Silero v5.6 ONNX-модели и словари — в
+`app/src/main/assets/silero`. Сборка ограничена `arm64-v8a`; модели Vosk,
+Piper, Silero и espeak-ng извлекаются в приватную папку приложения при первом
+использовании.
 
 ## Release-подпись
 
@@ -122,8 +127,9 @@ MainActivity / SettingsActivity / VoiceSessionService
   ├─ ProviderStore + SecureKeyStore → провайдеры и зашифрованные ключи
   ├─ McpManager → встроенные инструменты / внешний HTTP MCP
   ├─ ChatStore / LocalStats
-  ├─ LocalTts (Piper VITS офлайн) → TtsManager (Piper / Android / provider)
-  └─ SyncedTickerView → субтитры по реальному прогрессу речи
+  ├─ LocalTts → SileroTts (ONNX 48 кГц) / Piper (sherpa-onnx 22 кГц)
+  ├─ TtsManager (Silero / Piper / Android / provider)
+  └─ SyncedTickerView / BlockSubtitleView → субтитры по прогрессу речи
 ```
 
 Провайдерские заголовки добавляются только по настройке провайдера: сейчас это

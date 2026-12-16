@@ -30,7 +30,9 @@ import java.util.List;
 public final class LocalTts {
     public static final String PREF_VOICE = "localTtsVoice";
     public static final String PREF_RATE = "localTtsRate";
-    public static final String DEFAULT_VOICE = "irina";
+    public static final String DEFAULT_VOICE = "xenia";
+    public static final String ENGINE_PIPER = "piper";
+    public static final String ENGINE_SILERO = "silero";
     public static final float DEFAULT_RATE = 1.0f;
 
     public static final class Voice {
@@ -39,17 +41,21 @@ public final class LocalTts {
         public final String gender;
         public final String assetDir;
         public final String espeakVoice;
+        public final String engine;
 
-        Voice(String id, String label, String gender, String assetDir, String espeakVoice) {
+        Voice(String id, String label, String gender, String assetDir, String espeakVoice,
+              String engine) {
             this.id = id;
             this.label = label;
             this.gender = gender;
             this.assetDir = assetDir;
             this.espeakVoice = espeakVoice;
+            this.engine = engine;
         }
 
         public String displayName() {
-            return label + " · " + gender + " · нейросеть";
+            return label + " · " + gender + " · нейросеть "
+                    + (ENGINE_SILERO.equals(engine) ? "Silero v5.6" : "Piper");
         }
     }
 
@@ -73,10 +79,15 @@ public final class LocalTts {
 
     private static final String TAG = "VoiceAssistant";
     private static final List<Voice> VOICES = Collections.unmodifiableList(Arrays.asList(
-            new Voice("irina", "Ирина", "женский", "piper/irina", "ru"),
-            new Voice("denis", "Денис", "мужской", "piper/denis", "ru"),
-            new Voice("dmitri", "Дмитрий", "мужской", "piper/dmitri", "ru"),
-            new Voice("ruslan", "Руслан", "мужской", "piper/ruslan", "ru")));
+            new Voice("xenia", "Ксения", "женский", "", "", ENGINE_SILERO),
+            new Voice("kseniya", "Ксения-2", "женский", "", "", ENGINE_SILERO),
+            new Voice("baya", "Бая", "женский", "", "", ENGINE_SILERO),
+            new Voice("aidar", "Айдар", "мужской", "", "", ENGINE_SILERO),
+            new Voice("eugene", "Евгений", "мужской", "", "", ENGINE_SILERO),
+            new Voice("irina", "Ирина", "женский", "piper/irina", "ru", ENGINE_PIPER),
+            new Voice("denis", "Денис", "мужской", "piper/denis", "ru", ENGINE_PIPER),
+            new Voice("dmitri", "Дмитрий", "мужской", "piper/dmitri", "ru", ENGINE_PIPER),
+            new Voice("ruslan", "Руслан", "мужской", "piper/ruslan", "ru", ENGINE_PIPER)));
 
     private static final Object LOCK = new Object();
     private static final Object WARMUP_LOCK = new Object();
@@ -102,15 +113,25 @@ public final class LocalTts {
     }
 
     public static Voice voiceFromPrefs(Context context) {
-        String saved = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE)
-                .getString(PREF_VOICE, DEFAULT_VOICE);
-        return findVoice(saved);
+        android.content.SharedPreferences prefs = context.getSharedPreferences(
+                "opencode_voice", Context.MODE_PRIVATE);
+        if (!prefs.getBoolean("sileroDefaultApplied", false)) {
+            String saved = prefs.getString(PREF_VOICE, "");
+            if (saved.isEmpty() || !SileroTts.isVoice(saved)) {
+                prefs.edit().putString(PREF_VOICE, DEFAULT_VOICE)
+                        .putBoolean("sileroDefaultApplied", true).apply();
+                return findVoice(DEFAULT_VOICE);
+            }
+            prefs.edit().putBoolean("sileroDefaultApplied", true).apply();
+        }
+        return findVoice(prefs.getString(PREF_VOICE, DEFAULT_VOICE));
     }
 
     public static void saveVoice(Context context, String id) {
         Voice voice = findVoice(id);
         context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE)
-                .edit().putString(PREF_VOICE, voice.id).apply();
+                .edit().putString(PREF_VOICE, voice.id)
+                .putBoolean("sileroDefaultApplied", true).apply();
     }
 
     public static float rateFromPrefs(Context context) {
@@ -132,6 +153,14 @@ public final class LocalTts {
     public static void warmUp(Context context) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
+        final Voice selected = voiceFromPrefs(app);
+        if (ENGINE_SILERO.equals(selected.engine)) {
+            synchronized (LOCK) {
+                releaseEngine();
+            }
+            SileroTts.warmUp(app);
+            return;
+        }
         synchronized (WARMUP_LOCK) {
             if (warmupStarted || engine != null) return;
             warmupStarted = true;
@@ -139,6 +168,11 @@ public final class LocalTts {
         Thread thread = new Thread(() -> {
             try {
                 Voice voice = voiceFromPrefs(app);
+                if (ENGINE_SILERO.equals(voice.engine)) {
+                    SileroTts.warmUp(app);
+                    return;
+                }
+                SileroTts.release();
                 synchronized (LOCK) {
                     ensurePhonemizer(app);
                     ensureVoiceExtracted(app, voice);
@@ -165,6 +199,13 @@ public final class LocalTts {
         Context app = context.getApplicationContext();
         Voice voice = findVoice(voiceId);
         float safeSpeed = Math.max(0.5f, Math.min(2.0f, speed <= 0f ? 1.0f : speed));
+        if (ENGINE_SILERO.equals(voice.engine)) {
+            synchronized (LOCK) {
+                releaseEngine();
+            }
+            return SileroTts.synthesize(app, voice.id, text, safeSpeed, cancel);
+        }
+        SileroTts.release();
         synchronized (LOCK) {
             ensurePhonemizer(app);
             OfflineTts tts = ensureEngine(app, voice);

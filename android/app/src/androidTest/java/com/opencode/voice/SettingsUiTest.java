@@ -76,7 +76,14 @@ public class SettingsUiTest {
         Context context = ApplicationProvider.getApplicationContext();
         SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
         String oldSource = prefs.getString("ttsSource", null);
-        prefs.edit().putString("ttsSource", TtsManager.SOURCE_LOCAL).apply();
+        String oldVoice = prefs.getString(LocalTts.PREF_VOICE, null);
+        boolean hadMigrationFlag = prefs.contains("sileroDefaultApplied");
+        boolean oldMigrationFlag = prefs.getBoolean("sileroDefaultApplied", false);
+        prefs.edit()
+                .putString("ttsSource", TtsManager.SOURCE_LOCAL)
+                .putString(LocalTts.PREF_VOICE, "irina")
+                .putBoolean("sileroDefaultApplied", true)
+                .apply();
         try (ActivityScenario<SettingsActivity> scenario =
                      ActivityScenario.launch(SettingsActivity.class)) {
             scenario.onActivity(activity -> {
@@ -85,9 +92,9 @@ public class SettingsUiTest {
                     tabs.getTabAt(2).select();
                 }
             });
-            onView(withText("Озвучивание: Локальная нейросеть (Piper)"))
+            onView(withText("Озвучивание: Локальная нейросеть"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
-            onView(withText("Голос: Ирина · женский · нейросеть"))
+            onView(withText("Голос: Ирина · женский · нейросеть Piper"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("Скорость речи"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
@@ -98,6 +105,10 @@ public class SettingsUiTest {
         } finally {
             if (oldSource == null) prefs.edit().remove("ttsSource").apply();
             else prefs.edit().putString("ttsSource", oldSource).apply();
+            if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).apply();
+            else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).apply();
+            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).apply();
+            else prefs.edit().remove("sileroDefaultApplied").apply();
         }
     }
 

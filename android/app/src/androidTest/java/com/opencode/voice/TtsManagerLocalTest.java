@@ -91,9 +91,12 @@ public class TtsManagerLocalTest {
         SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
         String oldSource = prefs.getString("ttsSource", null);
         String oldVoice = prefs.getString(LocalTts.PREF_VOICE, null);
+        boolean hadMigrationFlag = prefs.contains("sileroDefaultApplied");
+        boolean oldMigrationFlag = prefs.getBoolean("sileroDefaultApplied", false);
         prefs.edit()
                 .putString("ttsSource", TtsManager.SOURCE_LOCAL)
                 .putString(LocalTts.PREF_VOICE, "irina")
+                .putBoolean("sileroDefaultApplied", true)
                 .apply();
 
         final String phrase = "Привет! Проверка синхронных субтитров.";
@@ -169,6 +172,8 @@ public class TtsManagerLocalTest {
             else prefs.edit().putString("ttsSource", oldSource).apply();
             if (oldVoice == null) prefs.edit().remove(LocalTts.PREF_VOICE).apply();
             else prefs.edit().putString(LocalTts.PREF_VOICE, oldVoice).apply();
+            if (hadMigrationFlag) prefs.edit().putBoolean("sileroDefaultApplied", oldMigrationFlag).apply();
+            else prefs.edit().remove("sileroDefaultApplied").apply();
         }
     }
 }

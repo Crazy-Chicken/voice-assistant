@@ -1,0 +1,20 @@
+Silero TTS v5.6 Russian ONNX runtime models and dictionaries.
+
+Model files (CC BY-NC-SA 4.0, Silero Team, non-commercial):
+- acoustic_v5_6_ru.onnx
+- dur_predictor_v5_6_ru.onnx
+- pitch_predictor_v5_6_ru.onnx
+- vocoder_v5_6_ru.onnx
+- ngram_core.onnx
+- ngrams.bin
+- meta.json (symbols, speakers, exceptions and sentence type data for v5_6_ru)
+Source pack: https://huggingface.co/aiparkmsg/silero-tts-v5_6-ru
+ONNX models mirrored by https://github.com/kobrarus-ops/ruonix
+Upstream model: https://github.com/snakers4/silero-models
+
+Supporting dictionaries:
+- stress_dict.txt: Russian stress corrections (AOT/Wiktionary based) from RuVoice/RuOnix.
+- yo_dict.txt: eyo-kernel safe dictionary (MIT, Denis Seleznev) from RuVoice/RuOnix.
+
+Voices: xenia, kseniya, baya (female), aidar, eugene (male). Sample rate: 48 kHz.
+The model is used locally on the device; the app remains offline for this TTS engine.
