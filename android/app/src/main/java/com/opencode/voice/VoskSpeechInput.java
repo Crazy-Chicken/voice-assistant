@@ -28,6 +28,7 @@ public final class VoskSpeechInput implements SpeechInput {
     private static final String TAG = "VoiceAssistant";
     private static final int CHUNK_BYTES = 1_600;
     private static final int MAX_RECORD_MS = 45_000;
+    private static final int MAX_VOICE_NOTE_MS = 60_000;
 
     private final Context context;
     private final Listener listener;
@@ -56,25 +57,31 @@ public final class VoskSpeechInput implements SpeechInput {
 
     @Override
     public void start() {
-        startInternal(false, SpeechInput.pauseMs(context));
+        startInternal(false, SpeechInput.pauseMs(context), false);
     }
 
     @Override
     public void start(boolean offline) {
-        startInternal(false, SpeechInput.pauseMs(context));
+        startInternal(false, SpeechInput.pauseMs(context), false);
     }
 
     @Override
     public void startContinuous(long silenceMs) {
-        startInternal(false, silenceMs);
+        startInternal(false, silenceMs, false);
     }
 
     @Override
     public void startForBargeIn(long silenceMs) {
-        startInternal(true, silenceMs);
+        startInternal(true, silenceMs, false);
     }
 
-    private void startInternal(boolean bargeIn, long requestedSilenceMs) {
+    @Override
+    public void startVoiceNote() {
+        startInternal(false, MAX_VOICE_NOTE_MS, true);
+    }
+
+    private void startInternal(boolean bargeIn, long requestedSilenceMs,
+                               boolean voiceNote) {
         mainHandler.post(() -> {
             silenceMs = Math.max(1_000L, Math.min(30_000L,
                     requestedSilenceMs > 0 ? requestedSilenceMs : 8_000L));
@@ -90,14 +97,15 @@ public final class VoskSpeechInput implements SpeechInput {
             startedAt = System.currentTimeMillis();
             final int requestGeneration = ++generation;
             Thread worker = new Thread(
-                    () -> recordAndRecognize(requestGeneration, bargeIn),
+                    () -> recordAndRecognize(requestGeneration, bargeIn, voiceNote),
                     "vosk-stt");
             worker.setDaemon(true);
             worker.start();
         });
     }
 
-    private void recordAndRecognize(int requestGeneration, boolean bargeIn) {
+    private void recordAndRecognize(int requestGeneration, boolean bargeIn,
+                                    boolean voiceNote) {
         Recognizer recognizer = null;
         AudioRecord createdRecord = null;
         boolean announcedStart = false;
@@ -110,8 +118,11 @@ public final class VoskSpeechInput implements SpeechInput {
         long lastLevelAt = 0L;
         long effectiveSilence = silenceMs;
         boolean smartEndpoint = SpeechInput.smartEndpoint(context);
-        SmartEndpointDetector endpointDetector = new SmartEndpointDetector(startedAt);
-        long maxRecord = Math.max(MAX_RECORD_MS, effectiveSilence + 15_000L);
+        SmartEndpointDetector endpointDetector = new SmartEndpointDetector(startedAt, !voiceNote);
+        long maxRecord = voiceNote
+                ? MAX_VOICE_NOTE_MS
+                : Math.max(MAX_RECORD_MS, effectiveSilence + 15_000L);
+        double peakRms = 0.0;
         try {
             mainHandler.post(() -> {
                 if (isCurrent(requestGeneration)) {
@@ -158,6 +169,7 @@ public final class VoskSpeechInput implements SpeechInput {
                 if (recordedPcm != null) recordedPcm.write(buffer, 0, read);
                 long now = System.currentTimeMillis();
                 double rms = rms(buffer, read);
+                if (rms > peakRms) peakRms = rms;
                 endpointDetector.onFrame(now, rms);
                 float level = AudioLevelMeter.fromRms(rms, endpointDetector.getNoiseFloor());
                 if (now - lastLevelAt >= 50L) {
@@ -202,7 +214,8 @@ public final class VoskSpeechInput implements SpeechInput {
                         });
                     }
                 }
-                if (endpointDetector.shouldFinish(now, smartEndpoint, effectiveSilence)) {
+                if (!voiceNote
+                        && endpointDetector.shouldFinish(now, smartEndpoint, effectiveSilence)) {
                     break;
                 }
                 if (now - startedAt >= maxRecord) break;
@@ -212,13 +225,15 @@ public final class VoskSpeechInput implements SpeechInput {
                     LocalAsr.textOf(recognizer.getFinalResult(), "text"));
             String result = transcript.toString().trim();
             long duration = System.currentTimeMillis() - startedAt;
-            if (speechStarted && !announcedEnd) {
+            boolean hasSpeech = speechStarted || transcript.length() > 0
+                    || (voiceNote && peakRms >= 380.0);
+            if (hasSpeech && !announcedEnd) {
                 announcedEnd = true;
                 mainHandler.post(() -> {
                     if (isCurrent(requestGeneration)) listener.onEndOfSpeech();
                 });
             }
-            if (useGigaAm && speechStarted && recordedPcm != null
+            if (useGigaAm && hasSpeech && recordedPcm != null
                     && recordedPcm.size() >= 3200) {
                 try {
                     String accurate = GigaAsr.transcribePcm(context,

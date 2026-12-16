@@ -32,6 +32,7 @@ public class CloudSpeechInput implements SpeechInput {
     private static final int SAMPLE_RATE = 16_000;
     private static final int SILENCE_MS = 2_000;
     private static final int MAX_RECORD_MS = 45_000;
+    private static final int MAX_VOICE_NOTE_MS = 60_000;
 
     private final Context context;
     private final Listener listener;
@@ -60,25 +61,31 @@ public class CloudSpeechInput implements SpeechInput {
 
     @Override
     public void start() {
-        startInternal(false, SpeechInput.pauseMs(context));
+        startInternal(false, SpeechInput.pauseMs(context), false);
     }
 
     @Override
     public void start(boolean offline) {
-        startInternal(false, SpeechInput.pauseMs(context));
+        startInternal(false, SpeechInput.pauseMs(context), false);
     }
 
     @Override
     public void startContinuous(long silenceMs) {
-        startInternal(false, silenceMs);
+        startInternal(false, silenceMs, false);
     }
 
     @Override
     public void startForBargeIn(long silenceMs) {
-        startInternal(true, silenceMs);
+        startInternal(true, silenceMs, false);
     }
 
-    private void startInternal(boolean bargeIn, long requestedSilenceMs) {
+    @Override
+    public void startVoiceNote() {
+        startInternal(false, MAX_VOICE_NOTE_MS, true);
+    }
+
+    private void startInternal(boolean bargeIn, long requestedSilenceMs,
+                               boolean voiceNote) {
         mainHandler.post(() -> {
             silenceMs = Math.max(1_000L, Math.min(30_000L,
                     requestedSilenceMs > 0 ? requestedSilenceMs : SILENCE_MS));
@@ -95,14 +102,15 @@ public class CloudSpeechInput implements SpeechInput {
             final int requestGeneration = ++generation;
             prepareAudioRoute(bargeIn);
             Thread worker = new Thread(
-                    () -> recordAndTranscribe(provider, requestGeneration),
+                    () -> recordAndTranscribe(provider, requestGeneration, voiceNote),
                     "cloud-stt");
             worker.setDaemon(true);
             worker.start();
         });
     }
 
-    private void recordAndTranscribe(ProviderStore.Provider provider, int requestGeneration) {
+    private void recordAndTranscribe(ProviderStore.Provider provider, int requestGeneration,
+                                     boolean voiceNote) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             fail(requestGeneration, "Нет разрешения на микрофон");
@@ -110,9 +118,14 @@ public class CloudSpeechInput implements SpeechInput {
         }
         ByteArrayOutputStream pcm = new ByteArrayOutputStream();
         boolean speechStarted = false;
+        double peakRms = 0.0;
         long lastLevelAt = 0;
-        SmartEndpointDetector endpointDetector = new SmartEndpointDetector(startedAt);
+        SmartEndpointDetector endpointDetector =
+                new SmartEndpointDetector(startedAt, !voiceNote);
         boolean smartEndpoint = SpeechInput.smartEndpoint(context);
+        long maxRecord = voiceNote
+                ? MAX_VOICE_NOTE_MS
+                : Math.max(MAX_RECORD_MS, silenceMs + 15_000L);
         int minBuffer;
         try {
             minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE,
@@ -146,6 +159,7 @@ public class CloudSpeechInput implements SpeechInput {
             pcm.write(buffer, 0, read);
             long now = System.currentTimeMillis();
             double rms = rms(buffer, read);
+            if (rms > peakRms) peakRms = rms;
             endpointDetector.onFrame(now, rms);
             float level = AudioLevelMeter.fromRms(rms, endpointDetector.getNoiseFloor());
             if (now - lastLevelAt >= 50) {
@@ -164,8 +178,10 @@ public class CloudSpeechInput implements SpeechInput {
                     }
                 });
             }
-            if (endpointDetector.shouldFinish(now, smartEndpoint, silenceMs)) break;
-            if (now - startedAt >= Math.max(MAX_RECORD_MS, silenceMs + 15_000L)) break;
+            if (!voiceNote && endpointDetector.shouldFinish(now, smartEndpoint, silenceMs)) {
+                break;
+            }
+            if (now - startedAt >= maxRecord) break;
         }
 
         releaseRecorder();
@@ -174,7 +190,8 @@ public class CloudSpeechInput implements SpeechInput {
 
         if (canceled || requestGeneration != generation) return;
         active = false;
-        if (!speechStarted || pcm.size() < 3200) {
+        boolean hasSpeech = speechStarted || (voiceNote && peakRms >= 380.0);
+        if (!hasSpeech || pcm.size() < 3200) {
             mainHandler.post(() -> {
                 if (requestGeneration == generation) listener.onError("Речь не распознана");
             });

@@ -77,6 +77,12 @@ public interface SpeechInput {
 
     void startForBargeIn(long silenceMs);
 
+    /**
+     * Records a push-to-talk voice note until stop() or cancel() is called,
+     * using the same decoding pipeline as regular voice input.
+     */
+    void startVoiceNote();
+
     void stop();
 
     void cancel();

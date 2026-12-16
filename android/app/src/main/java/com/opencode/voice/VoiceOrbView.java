@@ -3,7 +3,6 @@ package com.opencode.voice;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
@@ -16,12 +15,11 @@ import android.view.View;
 /**
  * Animated assistant orb used on the main screen.
  *
- * The orb floats above a layered Siri-style voice ribbon. All motion is
- * time-step based and smoothed, so voice level changes turn into a calm,
- * continuous wave swell instead of frame-to-frame jitter. Listening and
- * speaking share the same ribbon language: listening reacts to the user's
- * gated microphone level, speaking to TTS playback (with a gentle synthetic
- * envelope between words).
+ * The orb is wrapped by smooth circular voice waves: the same wave language as
+ * the chat push-to-talk button. Listening reacts to the user's gated
+ * microphone level, speaking to TTS playback (with a gentle synthetic envelope
+ * between words). All motion is time-step based and smoothed, so voice level
+ * changes turn into a calm, continuous swell instead of jitter.
  */
 public class VoiceOrbView extends View {
     public enum State {
@@ -32,29 +30,11 @@ public class VoiceOrbView extends View {
         ERROR
     }
 
-    private static final int WAVE_CURVES = 4;
-    private static final int WAVE_SAMPLES = 128;
-    private static final float[] WAVE_CENTER = {-0.35f, 0.40f, 0.05f, -0.70f};
-    private static final float[] WAVE_FREQ_MUL = {1.00f, 1.30f, 0.75f, 1.55f};
-    private static final float[] WAVE_FLOW_MUL = {1.00f, 1.20f, 0.85f, 1.40f};
-    private static final float[] WAVE_WOBBLE_RATE = {1.30f, 1.70f, 2.10f, 1.10f};
-    private static final float[] WAVE_WOBBLE_SEED = {0.30f, 2.10f, 4.20f, 5.40f};
-    private static final float[] WAVE_CURVE_AMP = {1.00f, 0.90f, 0.80f, 0.70f};
-    private static final float[] WAVE_INITIAL_PHASE = {0.30f, 2.10f, 4.20f, 5.40f};
-    private static final float WAVE_LOCAL_WIDTH = 1.32f;
-
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint waveFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint waveStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path micPath = new Path();
-    private final Path wavePath = new Path();
-    private final float[] waveXn = new float[WAVE_SAMPLES + 1];
-    private final float[] waveEdge = new float[WAVE_SAMPLES + 1];
-    private final float[] waveYs = new float[WAVE_SAMPLES + 1];
-    private final float[] wavePhase = new float[WAVE_CURVES];
-    private final LinearGradient[] waveFillShaders = new LinearGradient[WAVE_CURVES];
-    private final LinearGradient[] waveLineShaders = new LinearGradient[WAVE_CURVES];
+    private final VoiceWaveRenderer waveRenderer = new VoiceWaveRenderer();
+    private final float density;
 
     private final int primary;
     private final int primaryDim;
@@ -66,25 +46,9 @@ public class VoiceOrbView extends View {
     private float visualLevel;
     private float visualEnergy = 0.35f;
     private float visualOrbScale = 1f;
+    private float visualPresence = 0.46f;
     private long lastFrameAt;
     private float animationTime;
-
-    // Smoothed wave parameters. State changes ease into the new look instead
-    // of snapping, and voice level only changes amplitude/speed smoothly.
-    private float waveAmpBase = 0.014f;
-    private float waveAmpLevel;
-    private float waveFreqBase = 1.15f;
-    private float waveFreqLevel;
-    private float waveFlowBase = 0.55f;
-    private float waveFlowLevel;
-    private float waveSpread = 0.12f;
-    private float waveFillAlpha = 0.075f;
-    private float waveLineAlpha = 0.30f;
-    private float wavePresence = 0.75f;
-
-    private int waveShaderAccent;
-    private float waveShaderWidth = -1f;
-    private float waveShaderPad = -1f;
 
     public VoiceOrbView(Context context) {
         this(context, null);
@@ -92,25 +56,13 @@ public class VoiceOrbView extends View {
 
     public VoiceOrbView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        density = getResources().getDisplayMetrics().density;
         primary = ThemeManager.color(context, R.color.primary);
         primaryDim = ThemeManager.color(context, R.color.primary_dim);
         onPrimary = ThemeManager.color(context, R.color.on_primary);
         error = ThemeManager.color(context, R.color.error);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeCap(Paint.Cap.ROUND);
-        waveFill.setStyle(Paint.Style.FILL);
-        waveStroke.setStyle(Paint.Style.STROKE);
-        waveStroke.setStrokeCap(Paint.Cap.ROUND);
-        waveStroke.setStrokeJoin(Paint.Join.ROUND);
-        for (int i = 0; i <= WAVE_SAMPLES; i++) {
-            float n = (i / (float) WAVE_SAMPLES) * 2f - 1f;
-            waveXn[i] = n * 2f;
-            float edge = 1f - n * n;
-            waveEdge[i] = edge * edge;
-        }
-        for (int i = 0; i < WAVE_CURVES; i++) {
-            wavePhase[i] = WAVE_INITIAL_PHASE[i];
-        }
         setClickable(true);
         setFocusable(true);
     }
@@ -165,7 +117,7 @@ public class VoiceOrbView extends View {
         float slowBreath = 0.5f + 0.5f * (float) Math.sin(animationTime * 1.15f);
 
         // Speech envelope. Neural TTS feeds real playback RMS through
-        // setLevel(); a slow synthetic swell keeps the ribbon alive between
+        // setLevel(); a slow synthetic swell keeps the orb alive between
         // words without competing with the real level. Listening uses only
         // the gated microphone level, so silence is genuinely still.
         float speech = 0f;
@@ -180,28 +132,36 @@ public class VoiceOrbView extends View {
         }
 
         float energyTarget;
+        float presenceTarget;
         switch (state) {
             case LISTENING:
                 energyTarget = 0.38f + 0.34f * speech;
+                presenceTarget = 0.34f + 0.66f * speech;
                 break;
             case THINKING:
                 energyTarget = 0.42f + 0.10f * slowBreath;
+                presenceTarget = 0.52f;
                 break;
             case SPEAKING:
                 energyTarget = 0.44f + 0.36f * speech;
+                presenceTarget = 0.58f + 0.42f * speech;
                 break;
             case ERROR:
                 energyTarget = 0.34f;
+                presenceTarget = 0.42f;
                 break;
             default:
                 energyTarget = 0.34f + 0.06f * slowBreath;
+                presenceTarget = 0.46f;
                 break;
         }
         visualEnergy += (energyTarget - visualEnergy)
                 * (1f - (float) Math.exp(-5.5f * dt));
+        visualPresence += (presenceTarget - visualPresence)
+                * (1f - (float) Math.exp(-5.5f * dt));
 
         float base = Math.min(w, h) * 0.275f;
-        float orbCy = h * 0.435f;
+        float orbCy = h * 0.5f;
         float orbScaleTarget;
         if (state == State.LISTENING) {
             orbScaleTarget = 1f + 0.020f * speech;
@@ -218,7 +178,7 @@ public class VoiceOrbView extends View {
 
         // Outer glow, kept inside the square view so its bounds never show.
         float maxGlow = Math.min(Math.min(cx, w - cx), Math.min(orbCy, h - orbCy)) - dp(1f);
-        float glowRadius = Math.min(base * (1.25f + 0.28f * visualEnergy), maxGlow);
+        float glowRadius = Math.min(base * (1.38f + 0.32f * visualEnergy), maxGlow);
         glowRadius = Math.max(base * 1.05f, glowRadius);
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(new RadialGradient(
@@ -231,7 +191,10 @@ public class VoiceOrbView extends View {
         canvas.drawCircle(cx, orbCy, glowRadius, paint);
         paint.setShader(null);
 
-        drawWaveRibbons(canvas, w, h, accent, speech, dt);
+        // Circular voice waves wrap the orb like the chat recording button.
+        float waveLevel = active ? speech : 0f;
+        waveRenderer.draw(canvas, cx, orbCy, orbRadius, waveLevel,
+                visualPresence, animationTime, accent, density, 1.62f);
 
         // Main orb.
         paint.setStyle(Paint.Style.FILL);
@@ -313,191 +276,6 @@ public class VoiceOrbView extends View {
         postInvalidateOnAnimation();
     }
 
-    private void drawWaveRibbons(Canvas canvas, float w, float h, int accent,
-                                 float speech, float dt) {
-        float tAmpBase;
-        float tAmpLevel;
-        float tFreqBase;
-        float tFreqLevel;
-        float tFlowBase;
-        float tFlowLevel;
-        float tSpread;
-        float tFill;
-        float tLine;
-        float tPresence;
-        switch (state) {
-            case LISTENING:
-                tAmpBase = 0.006f;
-                tAmpLevel = 0.72f;
-                tFreqBase = 2.05f;
-                tFreqLevel = 1.20f;
-                tFlowBase = 1.15f;
-                tFlowLevel = 1.05f;
-                tSpread = 0.44f;
-                tFill = 0.25f;
-                tLine = 0.86f;
-                tPresence = 0.18f + 0.82f * speech;
-                break;
-            case SPEAKING:
-                tAmpBase = 0.018f;
-                tAmpLevel = 0.68f;
-                tFreqBase = 2.20f;
-                tFreqLevel = 1.35f;
-                tFlowBase = 1.45f;
-                tFlowLevel = 0.95f;
-                tSpread = 0.56f;
-                tFill = 0.27f;
-                tLine = 0.90f;
-                tPresence = 0.62f + 0.38f * speech;
-                break;
-            case THINKING:
-                tAmpBase = 0.028f;
-                tAmpLevel = 0f;
-                tFreqBase = 1.40f;
-                tFreqLevel = 0f;
-                tFlowBase = 0.70f;
-                tFlowLevel = 0f;
-                tSpread = 0.14f;
-                tFill = 0.10f;
-                tLine = 0.42f;
-                tPresence = 0.75f;
-                break;
-            case ERROR:
-                tAmpBase = 0.016f;
-                tAmpLevel = 0f;
-                tFreqBase = 1.20f;
-                tFreqLevel = 0f;
-                tFlowBase = 0.50f;
-                tFlowLevel = 0f;
-                tSpread = 0.14f;
-                tFill = 0.08f;
-                tLine = 0.35f;
-                tPresence = 0.65f;
-                break;
-            default:
-                tAmpBase = 0.014f;
-                tAmpLevel = 0f;
-                tFreqBase = 1.15f;
-                tFreqLevel = 0f;
-                tFlowBase = 0.55f;
-                tFlowLevel = 0f;
-                tSpread = 0.12f;
-                tFill = 0.075f;
-                tLine = 0.30f;
-                tPresence = 0.75f;
-                break;
-        }
-        float ease = 1f - (float) Math.exp(-5.5f * dt);
-        waveAmpBase += (tAmpBase - waveAmpBase) * ease;
-        waveAmpLevel += (tAmpLevel - waveAmpLevel) * ease;
-        waveFreqBase += (tFreqBase - waveFreqBase) * ease;
-        waveFreqLevel += (tFreqLevel - waveFreqLevel) * ease;
-        waveFlowBase += (tFlowBase - waveFlowBase) * ease;
-        waveFlowLevel += (tFlowLevel - waveFlowLevel) * ease;
-        waveSpread += (tSpread - waveSpread) * ease;
-        waveFillAlpha += (tFill - waveFillAlpha) * ease;
-        waveLineAlpha += (tLine - waveLineAlpha) * ease;
-        wavePresence += (tPresence - wavePresence) * ease;
-
-        float level = state == State.LISTENING || state == State.SPEAKING ? speech : 0f;
-        float amplitudeScale = waveAmpBase + waveAmpLevel * level;
-        float freq = waveFreqBase + waveFreqLevel * level;
-        float flow = waveFlowBase + waveFlowLevel * level;
-        float presence = clamp01(wavePresence);
-        int fillAlpha = (int) (255f * clamp01(waveFillAlpha * presence));
-        int lineAlpha = (int) (255f * clamp01(waveLineAlpha * presence));
-        if (fillAlpha <= 0 && lineAlpha <= 0) return;
-
-        float pad = Math.max(dp(6f), w * 0.03f);
-        float span = w - pad * 2f;
-        float centerY = h * 0.79f;
-        float halfHeight = h * 0.094f;
-        ensureWaveShaders(accent, w, pad);
-
-        for (int i = 0; i < WAVE_CURVES; i++) {
-            wavePhase[i] += dt * flow * WAVE_FLOW_MUL[i];
-            float wobble = 1f - 0.24f * (0.5f + 0.5f * (float) Math.sin(
-                    animationTime * WAVE_WOBBLE_RATE[i] + WAVE_WOBBLE_SEED[i]));
-            float amp = amplitudeScale * WAVE_CURVE_AMP[i] * wobble * halfHeight;
-            if (amp < 0.08f) continue;
-            float curveCenter = waveSpread * WAVE_CENTER[i];
-            float fk = freq * WAVE_FREQ_MUL[i];
-            float ph = wavePhase[i];
-            for (int j = 0; j <= WAVE_SAMPLES; j++) {
-                float localX = (waveXn[j] - curveCenter) / WAVE_LOCAL_WIDTH;
-                float localX2 = localX * localX;
-                float local = 2f / (2f + localX2 * localX2);
-                local *= local;
-                waveYs[j] = amp * waveEdge[j] * local
-                        * (float) Math.sin(fk * waveXn[j] - ph);
-            }
-            wavePath.reset();
-            wavePath.moveTo(pad, centerY - waveYs[0]);
-            for (int j = 1; j <= WAVE_SAMPLES; j++) {
-                float x = pad + span * (j / (float) WAVE_SAMPLES);
-                wavePath.lineTo(x, centerY - waveYs[j]);
-            }
-            for (int j = WAVE_SAMPLES; j >= 0; j--) {
-                float x = pad + span * (j / (float) WAVE_SAMPLES);
-                wavePath.lineTo(x, centerY + waveYs[j]);
-            }
-            wavePath.close();
-
-            waveFill.setShader(waveFillShaders[i]);
-            waveFill.setAlpha(fillAlpha);
-            canvas.drawPath(wavePath, waveFill);
-
-            waveStroke.setShader(waveLineShaders[i]);
-            waveStroke.setStrokeWidth(dp(6.0f + 3.2f * level));
-            waveStroke.setAlpha((int) (lineAlpha * 0.18f));
-            canvas.drawPath(wavePath, waveStroke);
-            waveStroke.setStrokeWidth(dp(2.6f));
-            waveStroke.setAlpha((int) (lineAlpha * 0.32f));
-            canvas.drawPath(wavePath, waveStroke);
-            waveStroke.setStrokeWidth(dp(1.15f + 0.20f * level));
-            waveStroke.setAlpha((int) (lineAlpha * 0.92f));
-            canvas.drawPath(wavePath, waveStroke);
-        }
-    }
-
-    private void ensureWaveShaders(int accent, float width, float pad) {
-        if (waveShaderAccent == accent
-                && Math.abs(waveShaderWidth - width) < 0.5f
-                && Math.abs(waveShaderPad - pad) < 0.5f) {
-            return;
-        }
-        waveShaderAccent = accent;
-        waveShaderWidth = width;
-        waveShaderPad = pad;
-        float x0 = pad;
-        float x1 = Math.max(x0 + 1f, width - pad);
-        float[] stops = {0f, 0.16f, 0.5f, 0.84f, 1f};
-        int accentCool = shiftHue(accent, 26f);
-        int accentMint = shiftHue(accent, -22f);
-        int[] bases = {
-                accent,
-                mixColor(accent, accentCool, 0.55f),
-                accentCool,
-                mixColor(accent, accentMint, 0.55f)
-        };
-        for (int i = 0; i < WAVE_CURVES; i++) {
-            int base = bases[i];
-            int bright = mixColor(lighten(base, 0.34f), Color.WHITE, 0.05f);
-            waveFillShaders[i] = new LinearGradient(
-                    x0, 0f, x1, 0f,
-                    new int[]{withAlpha(base, 0), withAlpha(base, 155),
-                            withAlpha(base, 245), withAlpha(base, 155),
-                            withAlpha(base, 0)},
-                    stops, Shader.TileMode.CLAMP);
-            waveLineShaders[i] = new LinearGradient(
-                    x0, 0f, x1, 0f,
-                    new int[]{withAlpha(bright, 0), withAlpha(bright, 205),
-                            withAlpha(bright, 255), withAlpha(bright, 205),
-                            withAlpha(bright, 0)},
-                    stops, Shader.TileMode.CLAMP);
-        }
-    }
-
     private void drawMic(Canvas canvas, float cx, float cy, float scale, int color) {
         float width = 18f * scale;
         float height = 34f * scale;
@@ -536,26 +314,7 @@ public class VoiceOrbView extends View {
         return Color.rgb(Math.min(255, r), Math.min(255, g), Math.min(255, b));
     }
 
-    private int shiftHue(int color, float degrees) {
-        float[] hsv = new float[3];
-        Color.colorToHSV(color, hsv);
-        hsv[0] = (hsv[0] + degrees + 360f) % 360f;
-        hsv[1] = Math.min(1f, hsv[1] * 1.35f + 0.03f);
-        hsv[2] = Math.min(1f, hsv[2] * 1.02f);
-        return Color.HSVToColor(hsv);
-    }
-
-    private int mixColor(int first, int second, float amount) {
-        float k = clamp01(amount);
-        int r = (int) (Color.red(first) + (Color.red(second) - Color.red(first)) * k);
-        int g = (int) (Color.green(first) + (Color.green(second) - Color.green(first)) * k);
-        int b = (int) (Color.blue(first) + (Color.blue(second) - Color.blue(first)) * k);
-        return Color.rgb(Math.max(0, Math.min(255, r)),
-                Math.max(0, Math.min(255, g)),
-                Math.max(0, Math.min(255, b)));
-    }
-
     private int dp(float value) {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+        return (int) (value * density + 0.5f);
     }
 }

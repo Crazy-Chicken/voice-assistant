@@ -89,6 +89,18 @@ public class SmartEndpointDetectorTest {
     }
 
     @Test
+    public void voiceNoteDetectorStartsReadyWithoutCalibration() {
+        SmartEndpointDetector detector = new SmartEndpointDetector(60_000L, false);
+        assertFalse(detector.isSpeechStarted());
+        assertTrue("immediate speech must start the voice note",
+                detector.onFrame(60_050L, 1_200));
+        assertTrue(detector.isSpeechStarted());
+        SmartEndpointDetector quiet = new SmartEndpointDetector(60_000L, false);
+        assertFalse(quiet.onFrame(60_050L, 250));
+        assertFalse(quiet.isSpeechStarted());
+    }
+
+    @Test
     public void punctuationAndIncompleteWordsAreRecognized() {
         assertTrue(SmartEndpointDetector.looksIncomplete("я хочу,"));
         assertTrue(SmartEndpointDetector.looksIncomplete("посмотри в"));

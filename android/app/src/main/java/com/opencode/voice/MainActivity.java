@@ -25,6 +25,8 @@ import android.text.method.LinkMovementMethod;
 import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.InputMethodManager;
@@ -143,8 +145,26 @@ public class MainActivity extends AppCompatActivity
     private SwitchMaterial continuousSwitch;
     private EditText input;
     private VoiceOrbView orb;
+    private LinearLayout chatInputShell;
+    private ImageButton chatAttachButton;
+    private ImageButton chatSendButton;
+    private LinearLayout chatRecordInfo;
+    private TextView chatRecordTimer;
+    private TextView chatRecordCancelHint;
+    private FrameLayout chatMicContainer;
+    private VoiceWaveRingView chatRecordWave;
 
     private SpeechInput speechInput;
+    private SpeechInput chatVoiceInput;
+    private boolean chatRecording;
+    private boolean chatStopping;
+    private boolean chatCancelArmed;
+    private boolean chatVoiceTouchActive;
+    private boolean chatVoicePermissionPending;
+    private float chatVoiceDownX;
+    private long chatVoiceStartedAt;
+    private int chatVoiceGeneration;
+    private Runnable chatRecordTimerRunnable;
     private TtsManager tts;
     private AudioManager audioManager;
     private boolean voiceTurn = false;
@@ -228,6 +248,8 @@ public class MainActivity extends AppCompatActivity
             public void handleOnBackPressed() {
                 if (menuScreen != null && menuScreen.getVisibility() == View.VISIBLE) {
                     closeMenu();
+                } else if (chatRecording || chatStopping) {
+                    cancelChatVoiceNoteInternal(null, false);
                 } else if (listening || voiceTurn) {
                     cancelVoiceTurn();
                 } else if (tts != null && tts.isSpeaking()) {
@@ -375,6 +397,9 @@ public class MainActivity extends AppCompatActivity
         cancelAutoListen();
         cancelBargeIn();
         cancelContinuousTimeout();
+        if (chatRecording || chatStopping || chatVoiceInput != null) {
+            cancelChatVoiceNoteInternal(null, false);
+        }
         // Leaving the screen should not throw away a request that is already
         // being processed. Finish the current utterance and let its result be
         // saved; the foreground agent run can still complete in background.
@@ -651,27 +676,30 @@ public class MainActivity extends AppCompatActivity
         inputBar.setGravity(Gravity.CENTER_VERTICAL);
         inputBar.setPadding(dp(12), dp(8), dp(12), dp(10));
 
-        LinearLayout inputShell = new LinearLayout(this);
-        inputShell.setOrientation(LinearLayout.HORIZONTAL);
-        inputShell.setGravity(Gravity.CENTER_VERTICAL);
-        inputShell.setPadding(dp(4), dp(4), dp(4), dp(4));
-        inputShell.setBackground(roundedBg(
+        chatInputShell = new LinearLayout(this);
+        chatInputShell.setOrientation(LinearLayout.HORIZONTAL);
+        chatInputShell.setGravity(Gravity.CENTER_VERTICAL);
+        chatInputShell.setPadding(dp(4), dp(2), dp(4), dp(2));
+        chatInputShell.setBackground(roundedBg(
                 ThemeManager.color(this, R.color.surface_high), 26,
                 ThemeManager.color(this, R.color.outline)));
-        inputBar.addView(inputShell, new LinearLayout.LayoutParams(
+        inputBar.addView(chatInputShell, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        ImageButton attach = new ImageButton(this);
-        attach.setImageResource(R.drawable.ic_menu_attachment);
-        attach.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
-        attach.setBackgroundColor(0x00000000);
-        attach.setColorFilter(ThemeManager.color(this, R.color.text));
-        attach.setPadding(dp(8), dp(8), dp(8), dp(8));
-        attach.setMinimumWidth(0);
-        attach.setMinimumHeight(0);
-        attach.setContentDescription("Прикрепить файл или фото");
-        attach.setOnClickListener(v -> pickFile());
-        inputShell.addView(attach, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        chatAttachButton = new ImageButton(this);
+        chatAttachButton.setImageResource(R.drawable.ic_menu_attachment);
+        chatAttachButton.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        chatAttachButton.setBackgroundColor(0x00000000);
+        chatAttachButton.setColorFilter(ThemeManager.color(this, R.color.text));
+        chatAttachButton.setPadding(dp(8), dp(8), dp(8), dp(8));
+        chatAttachButton.setMinimumWidth(0);
+        chatAttachButton.setMinimumHeight(0);
+        chatAttachButton.setContentDescription("Прикрепить файл или фото");
+        chatAttachButton.setOnClickListener(v -> {
+            if (chatRecording || chatStopping) return;
+            pickFile();
+        });
+        chatInputShell.addView(chatAttachButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         input = new EditText(this);
         input.setHint("Сообщение");
@@ -698,27 +726,472 @@ public class MainActivity extends AppCompatActivity
             @Override
             public void afterTextChanged(Editable s) {
                 updateCommandSuggestions(s == null ? "" : s.toString());
+                updateChatSendButton();
             }
         });
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        inputShell.addView(input, inputLp);
+        chatInputShell.addView(input, inputLp);
 
-        ImageButton send = new ImageButton(this);
-        send.setImageResource(R.drawable.ic_send);
-        send.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-        send.setBackground(roundedBg(ThemeManager.color(this, R.color.primary), 22, 0));
-        send.setColorFilter(ThemeManager.color(this, R.color.on_primary));
-        send.setPadding(dp(10), dp(10), dp(10), dp(10));
-        send.setContentDescription("Отправить");
-        send.setOnClickListener(v -> sendText());
-        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(dp(44), dp(44));
-        sendLp.leftMargin = dp(2);
-        inputShell.addView(send, sendLp);
+        chatRecordInfo = new LinearLayout(this);
+        chatRecordInfo.setOrientation(LinearLayout.HORIZONTAL);
+        chatRecordInfo.setGravity(Gravity.CENTER_VERTICAL);
+        chatRecordInfo.setPadding(dp(6), 0, dp(4), 0);
+        chatRecordInfo.setVisibility(View.GONE);
+        chatRecordTimer = new TextView(this);
+        chatRecordTimer.setText("0:00");
+        chatRecordTimer.setTextSize(15);
+        chatRecordTimer.setTypeface(Typeface.DEFAULT_BOLD);
+        chatRecordTimer.setTextColor(ThemeManager.color(this, R.color.text));
+        chatRecordInfo.addView(chatRecordTimer);
+        chatRecordCancelHint = new TextView(this);
+        chatRecordCancelHint.setText("← смахните влево · отмена");
+        chatRecordCancelHint.setTextSize(11);
+        chatRecordCancelHint.setTextColor(ThemeManager.color(this, R.color.text_muted));
+        chatRecordCancelHint.setSingleLine(true);
+        chatRecordCancelHint.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams cancelHintLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cancelHintLp.leftMargin = dp(10);
+        chatRecordInfo.addView(chatRecordCancelHint, cancelHintLp);
+        chatInputShell.addView(chatRecordInfo, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        chatMicContainer = new FrameLayout(this);
+        chatMicContainer.setClipChildren(false);
+        chatRecordWave = new VoiceWaveRingView(this);
+        chatRecordWave.setCoreFraction(0.70f);
+        chatRecordWave.setRippleMaxFactor(1.38f);
+        FrameLayout.LayoutParams waveLp = new FrameLayout.LayoutParams(dp(62), dp(62));
+        waveLp.gravity = Gravity.CENTER;
+        chatMicContainer.addView(chatRecordWave, waveLp);
+
+        chatSendButton = new ImageButton(this);
+        chatSendButton.setImageResource(R.drawable.ic_mic_send);
+        chatSendButton.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+        chatSendButton.setBackground(roundedBg(ThemeManager.color(this, R.color.primary), 22, 0));
+        chatSendButton.setColorFilter(ThemeManager.color(this, R.color.on_primary));
+        chatSendButton.setPadding(dp(10), dp(10), dp(10), dp(10));
+        chatSendButton.setContentDescription("Удерживайте для голосового сообщения");
+        chatSendButton.setOnClickListener(v -> sendText());
+        chatSendButton.setOnTouchListener((v, event) -> handleChatSendTouch(event));
+        FrameLayout.LayoutParams sendLp = new FrameLayout.LayoutParams(dp(44), dp(44));
+        sendLp.gravity = Gravity.CENTER;
+        chatMicContainer.addView(chatSendButton, sendLp);
+        LinearLayout.LayoutParams micContainerLp =
+                new LinearLayout.LayoutParams(dp(62), dp(62));
+        micContainerLp.leftMargin = dp(2);
+        chatInputShell.addView(chatMicContainer, micContainerLp);
 
         mainScreen.addView(inputBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         updateCommandHint();
+        updateChatSendButton();
+    }
+
+    private void updateChatSendButton() {
+        if (chatSendButton == null || input == null) return;
+        if (chatRecording || chatStopping) {
+            chatSendButton.setImageResource(R.drawable.ic_mic_send);
+            chatSendButton.setContentDescription(chatStopping
+                    ? "Распознаю голосовое сообщение"
+                    : "Идёт запись. Отпустите для отправки, смахните влево для отмены");
+        } else {
+            String text = input.getText() == null ? "" : input.getText().toString().trim();
+            if (!text.isEmpty()) {
+                chatSendButton.setImageResource(R.drawable.ic_send);
+                chatSendButton.setContentDescription("Отправить");
+            } else {
+                chatSendButton.setImageResource(R.drawable.ic_mic_send);
+                chatSendButton.setContentDescription("Удерживайте для голосового сообщения");
+            }
+        }
+        chatSendButton.setColorFilter(ThemeManager.color(this, R.color.on_primary));
+    }
+
+    private boolean handleChatSendTouch(MotionEvent event) {
+        if (voiceMode) return false;
+        String text = input.getText() == null ? "" : input.getText().toString().trim();
+        if (!text.isEmpty() && !chatRecording && !chatStopping) {
+            return false;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                chatVoiceTouchActive = true;
+                beginChatVoiceNote(event.getRawX());
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (!chatVoiceTouchActive) return false;
+                updateChatVoiceSwipe(event.getRawX());
+                return true;
+            case MotionEvent.ACTION_UP:
+                if (!chatVoiceTouchActive) return false;
+                chatVoiceTouchActive = false;
+                finishChatVoiceGesture(event.getRawX());
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                if (!chatVoiceTouchActive) return false;
+                chatVoiceTouchActive = false;
+                cancelChatVoiceNoteInternal(null, false);
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void beginChatVoiceNote(float rawX) {
+        if (voiceMode || chatRecording || chatStopping) return;
+        if (busy || AgentRuntime.isRunning()) {
+            toast("Дождитесь ответа");
+            return;
+        }
+        if (!providerReady()) {
+            setStatus(providerStatusMessage());
+            toast("Настройте провайдера в настройках → Модель, ключ — на вкладке Связь");
+            return;
+        }
+        if (!hasAudioPermissions()) {
+            chatVoicePermissionPending = true;
+            requestAudioPermissions();
+            toast("Разрешите доступ к микрофону и удерживайте кнопку снова");
+            return;
+        }
+        hideKeyboard();
+        input.clearFocus();
+        chatVoiceDownX = rawX;
+        chatCancelArmed = false;
+        chatVoiceStartedAt = System.currentTimeMillis();
+        chatRecording = true;
+        chatStopping = false;
+        final int generation = ++chatVoiceGeneration;
+        if (input.getText() != null && input.getText().length() > 0) {
+            input.setText("");
+        }
+        enterChatRecordingUi();
+        if (chatVoiceInput != null) {
+            chatVoiceInput.destroy();
+            chatVoiceInput = null;
+        }
+        chatVoiceInput = SpeechInput.create(this, new SpeechInput.Listener() {
+            @Override
+            public void onLoading(String message) {
+                if (generation != chatVoiceGeneration) return;
+                if (chatRecording && message != null && !message.isEmpty()) {
+                    setStatus(message);
+                }
+            }
+
+            @Override
+            public void onReady() {
+                if (generation != chatVoiceGeneration) return;
+                if (chatRecording) setStatus("Запись голосового...");
+            }
+
+            @Override
+            public void onBeginningOfSpeech() {
+                if (generation != chatVoiceGeneration) return;
+                if (chatRecording) setStatus("Слушаю...");
+            }
+
+            @Override
+            public void onRmsChanged(float level) {
+                if (generation == chatVoiceGeneration && chatRecording
+                        && chatRecordWave != null) {
+                    chatRecordWave.setLevel(level);
+                }
+            }
+
+            @Override
+            public void onPartialResult(String text) {
+                // Partial text is used only inside the recognizer; the final
+                // transcript is sent as a normal chat message.
+            }
+
+            @Override
+            public void onEndOfSpeech() {
+                if (generation != chatVoiceGeneration) return;
+                if (chatRecording) {
+                    long elapsed = System.currentTimeMillis() - chatVoiceStartedAt;
+                    chatRecording = false;
+                    chatStopping = true;
+                    enterChatRecognizingUi(elapsed);
+                }
+            }
+
+            @Override
+            public void onResult(String text, long durationMs) {
+                if (generation != chatVoiceGeneration) return;
+                chatVoiceInput = null;
+                chatRecording = false;
+                chatStopping = false;
+                exitChatRecordingUi();
+                String decoded = text == null ? "" : text.trim();
+                if (decoded.isEmpty()) {
+                    setStatus("Речь не распознана");
+                    toast("Речь не распознана");
+                    return;
+                }
+                if (voiceMode) return;
+                if (busy || AgentRuntime.isRunning()) {
+                    input.setText(decoded);
+                    input.setSelection(input.getText().length());
+                    updateChatSendButton();
+                    setStatus("Текст готов, но сейчас идёт ответ — вставлен в поле ввода");
+                    return;
+                }
+                input.setText(decoded);
+                input.setSelection(input.getText().length());
+                updateChatSendButton();
+                sendText();
+            }
+
+            @Override
+            public void onError(String message) {
+                if (generation != chatVoiceGeneration) return;
+                chatVoiceInput = null;
+                chatRecording = false;
+                chatStopping = false;
+                exitChatRecordingUi();
+                String error = message == null || message.trim().isEmpty()
+                        ? "Речь не распознана" : message;
+                setStatus(error);
+                toast(error);
+            }
+
+            @Override
+            public void onCanceled() {
+                if (generation != chatVoiceGeneration) return;
+                chatVoiceInput = null;
+                chatRecording = false;
+                chatStopping = false;
+                exitChatRecordingUi();
+                setStatus("Запись отменена");
+            }
+        });
+        chatVoiceInput.startVoiceNote();
+        setStatus("Запись голосового...");
+    }
+
+    private void enterChatRecordingUi() {
+        if (input != null) input.setVisibility(View.GONE);
+        if (chatRecordInfo != null) chatRecordInfo.setVisibility(View.VISIBLE);
+        if (chatRecordTimer != null) {
+            chatRecordTimer.setText("0:00");
+            chatRecordTimer.setTextColor(ThemeManager.color(this, R.color.text));
+        }
+        if (chatRecordCancelHint != null) {
+            chatRecordCancelHint.setText("← смахните влево · отмена");
+            chatRecordCancelHint.setTextColor(ThemeManager.color(this, R.color.text_muted));
+        }
+        if (chatInputShell != null) {
+            chatInputShell.setBackground(roundedBg(
+                    ThemeManager.color(this, R.color.surface_high), 26,
+                    ThemeManager.color(this, R.color.outline)));
+        }
+        if (chatAttachButton != null) {
+            chatAttachButton.setImageResource(R.drawable.ic_record_dot);
+            chatAttachButton.setColorFilter(null);
+            chatAttachButton.setContentDescription("Идёт запись голосового сообщения");
+        }
+        if (commandSuggestionsScroll != null) {
+            commandSuggestionsScroll.setVisibility(View.GONE);
+        }
+        if (chatRecordWave != null) {
+            chatRecordWave.setAccentColor(ThemeManager.color(this, R.color.primary));
+            chatRecordWave.setLevel(0f);
+            chatRecordWave.setActive(true);
+        }
+        if (chatMicContainer != null) {
+            chatMicContainer.animate().translationX(0f).setDuration(120L).start();
+        }
+        if (chatSendButton != null) {
+            chatSendButton.setPressed(true);
+            chatSendButton.animate().scaleX(1.07f).scaleY(1.07f)
+                    .setDuration(160L).start();
+        }
+        startChatRecordTimer();
+        updateChatSendButton();
+    }
+
+    private void enterChatRecognizingUi(long elapsedMs) {
+        stopChatRecordTimer();
+        if (chatMicContainer != null) {
+            chatMicContainer.animate().translationX(0f).setDuration(120L).start();
+        }
+        if (chatRecordWave != null) {
+            chatRecordWave.setActive(false);
+            chatRecordWave.setAccentColor(ThemeManager.color(this, R.color.primary));
+        }
+        if (chatSendButton != null) {
+            chatSendButton.setPressed(false);
+            chatSendButton.animate().scaleX(1f).scaleY(1f)
+                    .setDuration(140L).start();
+        }
+        if (chatRecordTimer != null) {
+            chatRecordTimer.setText(formatRecordDuration(elapsedMs));
+            chatRecordTimer.setTextColor(ThemeManager.color(this, R.color.text));
+        }
+        if (chatRecordCancelHint != null) {
+            chatRecordCancelHint.setText("Распознаю…");
+            chatRecordCancelHint.setTextColor(ThemeManager.color(this, R.color.primary));
+        }
+        if (chatInputShell != null) {
+            chatInputShell.setBackground(roundedBg(
+                    ThemeManager.color(this, R.color.surface_high), 26,
+                    ThemeManager.color(this, R.color.outline)));
+        }
+        if (chatMicContainer != null) chatMicContainer.setTranslationX(0f);
+        updateChatSendButton();
+        setStatus("Распознаю...");
+    }
+
+    private void exitChatRecordingUi() {
+        stopChatRecordTimer();
+        if (chatInputShell != null) {
+            chatInputShell.setBackground(roundedBg(
+                    ThemeManager.color(this, R.color.surface_high), 26,
+                    ThemeManager.color(this, R.color.outline)));
+        }
+        if (chatAttachButton != null) {
+            chatAttachButton.setImageResource(R.drawable.ic_menu_attachment);
+            chatAttachButton.setColorFilter(ThemeManager.color(this, R.color.text));
+            chatAttachButton.setContentDescription("Прикрепить файл или фото");
+        }
+        if (chatRecordInfo != null) chatRecordInfo.setVisibility(View.GONE);
+        if (input != null) input.setVisibility(View.VISIBLE);
+        if (chatRecordWave != null) {
+            chatRecordWave.setActive(false);
+            chatRecordWave.setLevel(0f);
+            chatRecordWave.setAccentColor(ThemeManager.color(this, R.color.primary));
+        }
+        if (chatMicContainer != null) {
+            chatMicContainer.animate().translationX(0f).setDuration(120L).start();
+            chatMicContainer.setTranslationX(0f);
+        }
+        if (chatSendButton != null) {
+            chatSendButton.setPressed(false);
+            chatSendButton.animate().scaleX(1f).scaleY(1f)
+                    .setDuration(140L).start();
+        }
+        chatCancelArmed = false;
+        updateChatSendButton();
+    }
+
+    private void startChatRecordTimer() {
+        stopChatRecordTimer();
+        chatRecordTimerRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (!chatRecording) return;
+                if (chatRecordTimer != null) {
+                    chatRecordTimer.setText(formatRecordDuration(
+                            System.currentTimeMillis() - chatVoiceStartedAt));
+                }
+                mainHandler.postDelayed(this, 200L);
+            }
+        };
+        mainHandler.post(chatRecordTimerRunnable);
+    }
+
+    private void stopChatRecordTimer() {
+        if (chatRecordTimerRunnable != null) {
+            mainHandler.removeCallbacks(chatRecordTimerRunnable);
+            chatRecordTimerRunnable = null;
+        }
+    }
+
+    private String formatRecordDuration(long milliseconds) {
+        long seconds = Math.max(0L, milliseconds) / 1000L;
+        return String.format(Locale.ROOT, "%d:%02d", seconds / 60L, seconds % 60L);
+    }
+
+    private void updateChatVoiceSwipe(float rawX) {
+        if (!chatRecording || chatStopping) return;
+        float threshold = dp(84);
+        float dx = rawX - chatVoiceDownX;
+        float shift = Math.max(-threshold * 1.02f, Math.min(0f, dx * 0.85f));
+        if (chatMicContainer != null) chatMicContainer.setTranslationX(shift);
+        boolean armed = dx <= -threshold;
+        if (armed == chatCancelArmed) return;
+        chatCancelArmed = armed;
+        if (armed) {
+            if (chatSendButton != null) {
+                chatSendButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
+            if (chatRecordWave != null) {
+                chatRecordWave.setAccentColor(ThemeManager.color(this, R.color.error));
+            }
+            if (chatRecordCancelHint != null) {
+                chatRecordCancelHint.setText("Отпустите — отмена");
+                chatRecordCancelHint.setTextColor(ThemeManager.color(this, R.color.error));
+            }
+            if (chatRecordTimer != null) {
+                chatRecordTimer.setTextColor(ThemeManager.color(this, R.color.error));
+            }
+            if (chatInputShell != null) {
+                chatInputShell.setBackground(roundedBg(
+                        ThemeManager.color(this, R.color.surface_high), 26,
+                        ThemeManager.color(this, R.color.error)));
+            }
+        } else {
+            if (chatRecordWave != null) {
+                chatRecordWave.setAccentColor(ThemeManager.color(this, R.color.primary));
+            }
+            if (chatRecordCancelHint != null) {
+                chatRecordCancelHint.setText("← смахните влево · отмена");
+                chatRecordCancelHint.setTextColor(ThemeManager.color(this, R.color.text_muted));
+            }
+            if (chatRecordTimer != null) {
+                chatRecordTimer.setTextColor(ThemeManager.color(this, R.color.text));
+            }
+            if (chatInputShell != null) {
+                chatInputShell.setBackground(roundedBg(
+                        ThemeManager.color(this, R.color.surface_high), 26,
+                        ThemeManager.color(this, R.color.outline)));
+            }
+        }
+    }
+
+    private void finishChatVoiceGesture(float rawX) {
+        updateChatVoiceSwipe(rawX);
+        if (chatCancelArmed) {
+            cancelChatVoiceNoteInternal("Запись отменена", true);
+            return;
+        }
+        if (!chatRecording) {
+            if (chatMicContainer != null) {
+                chatMicContainer.animate().translationX(0f).setDuration(120L).start();
+            }
+            return;
+        }
+        long elapsed = System.currentTimeMillis() - chatVoiceStartedAt;
+        if (elapsed < 250L) {
+            cancelChatVoiceNoteInternal("Удерживайте кнопку для записи", false);
+            toast("Удерживайте кнопку для записи");
+            return;
+        }
+        chatRecording = false;
+        chatStopping = true;
+        enterChatRecognizingUi(elapsed);
+        if (chatVoiceInput != null) chatVoiceInput.stop();
+    }
+
+    private void cancelChatVoiceNoteInternal(String statusMessage, boolean showToast) {
+        chatVoiceGeneration++;
+        SpeechInput inputToCancel = chatVoiceInput;
+        chatVoiceInput = null;
+        if (inputToCancel != null) {
+            inputToCancel.cancel();
+            inputToCancel.destroy();
+        }
+        chatRecording = false;
+        chatStopping = false;
+        chatVoiceTouchActive = false;
+        exitChatRecordingUi();
+        if (statusMessage != null) {
+            setStatus(statusMessage);
+            if (showToast) toast(statusMessage);
+        }
     }
 
     private void buildMenuScreen() {
@@ -1151,6 +1624,9 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void setMode(boolean voice) {
+        if (voice && (chatRecording || chatStopping || chatVoiceInput != null)) {
+            cancelChatVoiceNoteInternal(null, false);
+        }
         if (!voice) {
             cancelAutoListen();
             cancelBargeIn();
@@ -1207,6 +1683,7 @@ public class MainActivity extends AppCompatActivity
             renderChat();
             hideKeyboard();
         }
+        updateChatSendButton();
         updateAudioRoute();
     }
 
@@ -2574,6 +3051,7 @@ public class MainActivity extends AppCompatActivity
             return;
         }
         if (!hasAudioPermissions()) {
+            chatVoicePermissionPending = false;
             requestAudioPermissions();
             return;
         }
@@ -3531,8 +4009,20 @@ public class MainActivity extends AppCompatActivity
                     break;
                 }
             }
-            if (granted) startListening();
-            else setStatus("Нужны разрешения на микрофон и Bluetooth");
+            if (granted) {
+                if (chatVoicePermissionPending) {
+                    chatVoicePermissionPending = false;
+                    setStatus("Микрофон разрешён — удерживайте кнопку для записи");
+                } else {
+                    startListening();
+                }
+            } else {
+                boolean forChatVoice = chatVoicePermissionPending;
+                chatVoicePermissionPending = false;
+                setStatus(forChatVoice
+                        ? "Нужно разрешение на микрофон для записи"
+                        : "Нужны разрешения на микрофон и Bluetooth");
+            }
         }
     }
 
@@ -3543,6 +4033,9 @@ public class MainActivity extends AppCompatActivity
         cancelBargeIn();
         cancelContinuousTimeout();
         resolvePermission(false, false);
+        if (chatRecording || chatStopping || chatVoiceInput != null) {
+            cancelChatVoiceNoteInternal(null, false);
+        }
         if (speechInput != null) {
             speechInput.destroy();
             speechInput = null;

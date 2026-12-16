@@ -57,8 +57,20 @@ public final class SmartEndpointDetector {
     private String lastText = "";
 
     public SmartEndpointDetector(long startedAt) {
+        this(startedAt, true);
+    }
+
+    /**
+     * @param calibrate when false the detector starts with the default low
+     *                  noise floor instead of averaging the first frames. Used
+     *                  for hold-to-record voice notes, where the user may start
+     *                  speaking immediately and must not be mistaken for
+     *                  background noise.
+     */
+    SmartEndpointDetector(long startedAt, boolean calibrate) {
         this.startedAt = startedAt;
-        this.calibrationFrames = CALIBRATION_FRAMES;
+        this.calibrationFrames = calibrate ? CALIBRATION_FRAMES : 0;
+        this.calibrated = !calibrate;
         this.lastVoiceAt = startedAt;
         this.lastTextAt = startedAt;
     }

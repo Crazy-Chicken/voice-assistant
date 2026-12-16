@@ -82,6 +82,13 @@ public class AndroidSpeechInput implements SpeechInput, RecognitionListener {
         });
     }
 
+    public void startVoiceNote() {
+        mainHandler.post(() -> {
+            forceNoSco = false;
+            startInternal(false, 60_000L);
+        });
+    }
+
     private void startInternal(boolean offline, long silenceMs) {
         silenceMsForRequest = silenceMs;
         cancelInternal(false);
