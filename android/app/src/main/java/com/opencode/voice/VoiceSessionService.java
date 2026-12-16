@@ -64,6 +64,7 @@ public class VoiceSessionService extends Service
         super.onCreate();
         prefs = getSharedPreferences("opencode_voice", MODE_PRIVATE);
         providerStore = new ProviderStore(this);
+        LocalAsr.warmUp(this);
         chatStore = new ChatStore(this);
         agentRunStore = new AgentRunStore(this);
         currentSessionId = prefs.getString("currentSessionId", "");
@@ -125,6 +126,11 @@ public class VoiceSessionService extends Service
         updateNotification("Слушаю...");
         speechStartedAt = System.currentTimeMillis();
         speechInput = SpeechInput.create(this, new SpeechInput.Listener() {
+            @Override
+            public void onLoading(String message) {
+                updateNotification(message);
+            }
+
             @Override
             public void onReady() {
                 updateNotification("Слушаю...");

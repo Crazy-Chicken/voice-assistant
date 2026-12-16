@@ -16,9 +16,9 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Android SpeechRecognizer wrapper used by both the visible assistant and the
- * lock-screen foreground service. It is the fallback when provider speech
- * recognition is disabled or unavailable.
+ * Legacy Android SpeechRecognizer wrapper. The bundled local input path now
+ * uses VoskSpeechInput with the offline model in APK; this class is retained
+ * as a reference implementation of the system recognizer adapter.
  */
 public class AndroidSpeechInput implements SpeechInput, RecognitionListener {
     private final Context context;

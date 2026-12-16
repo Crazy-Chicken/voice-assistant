@@ -177,6 +177,7 @@ public class MainActivity extends AppCompatActivity
 
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         providerStore = new ProviderStore(this);
+        LocalAsr.warmUp(this);
         if (!prefs.contains("startScreen")) {
             prefs.edit().putString("startScreen",
                     prefs.getBoolean("voiceMode", true) ? "voice" : "chat").apply();
@@ -499,18 +500,17 @@ public class MainActivity extends AppCompatActivity
         subtitleUser = new TextView(this);
         subtitleUser.setTextSize(12);
         subtitleUser.setTextColor(ThemeManager.color(this, R.color.primary));
-        subtitleUser.setMaxLines(2);
-        subtitleUser.setEllipsize(android.text.TextUtils.TruncateAt.END);
         subtitleUser.setVisibility(View.GONE);
-        subtitleContent.addView(subtitleUser);
+        configureMarquee(subtitleUser);
+        subtitleContent.addView(subtitleUser, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         subtitleAssistant = new TextView(this);
         subtitleAssistant.setTextSize(15);
         subtitleAssistant.setTextColor(ThemeManager.color(this, R.color.text));
-        subtitleAssistant.setLineSpacing(dp(2), 1f);
-        subtitleAssistant.setMaxLines(5);
-        subtitleAssistant.setEllipsize(android.text.TextUtils.TruncateAt.END);
         subtitleAssistant.setPadding(0, dp(4), 0, 0);
-        subtitleContent.addView(subtitleAssistant);
+        configureMarquee(subtitleAssistant);
+        subtitleContent.addView(subtitleAssistant, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         subtitleCard.addView(subtitleContent, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         LinearLayout.LayoutParams subtitleLp = new LinearLayout.LayoutParams(
@@ -2553,6 +2553,13 @@ public class MainActivity extends AppCompatActivity
 
         speechInput = SpeechInput.create(this, new SpeechInput.Listener() {
             @Override
+            public void onLoading(String message) {
+                if (generation != voiceGeneration) return;
+                setStatus(message);
+                setOrb(VoiceOrbView.State.THINKING, message);
+            }
+
+            @Override
             public void onReady() {
                 if (generation != voiceGeneration) return;
                 setStatus("Говорите...");
@@ -3108,23 +3115,41 @@ public class MainActivity extends AppCompatActivity
         }
     }
 
+    private void configureMarquee(TextView view) {
+        view.setSingleLine(true);
+        view.setHorizontallyScrolling(true);
+        view.setEllipsize(android.text.TextUtils.TruncateAt.MARQUEE);
+        view.setMarqueeRepeatLimit(-1);
+        view.setSelected(true);
+        view.setFocusable(false);
+        view.setFocusableInTouchMode(false);
+        view.setHorizontalFadingEdgeEnabled(true);
+        view.setFadingEdgeLength(dp(24));
+    }
+
+    private void setMarqueeText(TextView view, String text) {
+        view.setSelected(false);
+        view.setText(text == null ? "" : text);
+        view.setSelected(true);
+    }
+
     private void showSubtitles(String user, String assistant) {
         if (subtitleCard == null) return;
         if (user != null && !user.isEmpty()) {
-            subtitleUser.setText("Вы: " + user);
+            setMarqueeText(subtitleUser, "Вы: " + user);
             subtitleUser.setVisibility(View.VISIBLE);
         } else {
             subtitleUser.setVisibility(View.GONE);
         }
-        subtitleAssistant.setText(assistant == null ? "" : assistant);
+        setMarqueeText(subtitleAssistant, assistant == null ? "" : assistant);
         subtitleCard.setVisibility(View.VISIBLE);
     }
 
     private void hideSubtitles() {
         if (subtitleCard == null) return;
         subtitleCard.setVisibility(View.GONE);
-        subtitleUser.setText("");
-        subtitleAssistant.setText("");
+        setMarqueeText(subtitleUser, "");
+        setMarqueeText(subtitleAssistant, "");
     }
 
     private void showLastExchangeSubtitles() {

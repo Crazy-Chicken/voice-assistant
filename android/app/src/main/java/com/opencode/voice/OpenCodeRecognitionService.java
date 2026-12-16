@@ -6,7 +6,7 @@ import android.speech.RecognitionService;
 /**
  * Stub recognition service required by the VoiceInteractionService metadata
  * so that the app can qualify for the ASSISTANT role. Actual recognition is
- * done by SpeechInput using the system SpeechRecognizer.
+ * done by SpeechInput using bundled offline Vosk or provider STT.
  */
 public class OpenCodeRecognitionService extends RecognitionService {
     @Override

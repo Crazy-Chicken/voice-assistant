@@ -16,7 +16,7 @@ import java.nio.ByteOrder;
 
 /**
  * Decodes the audio track of a video into 16 kHz mono 16-bit PCM, which is
- * accepted by Android SpeechRecognizer through EXTRA_AUDIO_SOURCE.
+ * accepted by the bundled Vosk recognizer.
  */
 public final class AudioPcmExtractor {
     public static class PcmFile {

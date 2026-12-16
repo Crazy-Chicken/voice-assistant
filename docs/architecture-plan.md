@@ -694,6 +694,13 @@ public final class ToolSpec {
   одного run, shell закрывается в `AgentRuntime`; AIDL
   `startAgentSession/executeAgent/cancelAgent/closeAgentSession`. Ручной
   терминал остаётся отдельным и не делит состояние с агентом.
+- Локальный ASR и системные разрешения (2026-12-16): добавлен Vosk
+  (`vosk-android` 0.3.75) с русской моделью `vosk-model-small-ru-0.22` в
+  APK; `VoskSpeechInput` и `LocalSpeechTranscriber` заменили системный
+  `SpeechRecognizer` для микрофона и видео; модель извлекается в
+  `files/vosk/model-ru` по uuid и переиспользуется. Нижние голосовые субтитры
+  переведены в бегущую строку. На вкладке «Система» добавлен блок «Основные
+  разрешения» со статусами и кнопками перехода в системные настройки.
 - Скорость и UI (2026-12-15): добавлены `device_ui_dump` (компактный UI-дамп с
   `tap=X,Y` и строками списков `item#N`) и `device_input_text` (встроенный
   `AgentInputMethodService` для Unicode/кириллицы, временно подменяет IME и

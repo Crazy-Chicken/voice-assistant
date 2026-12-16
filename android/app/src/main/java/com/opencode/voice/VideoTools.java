@@ -1,7 +1,6 @@
 package com.opencode.voice;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Matrix;
 import android.media.MediaCodec;
@@ -123,21 +122,16 @@ public final class VideoTools {
             audio.delete();
         }
 
-        // The voice setting is "Android" (or provider STT is not ready):
-        // use the system/local recognizer with injected PCM audio.
+        // Provider STT is disabled or not ready: use the bundled offline
+        // Vosk model for local Russian transcription.
         AudioPcmExtractor.PcmFile pcm = null;
         try {
             pcm = AudioPcmExtractor.extract(context, Uri.parse(normalized));
-            SharedPreferences prefs = context.getSharedPreferences(
-                    "opencode_voice", Context.MODE_PRIVATE);
-            boolean offline = prefs.getBoolean("speechOffline", false);
             analysis.transcript = LocalSpeechTranscriber.transcribe(context,
-                    pcm.file, "ru-RU", offline);
-            analysis.sttSource = offline
-                    ? "Android/локальное (офлайн-режим)"
-                    : "Android/системное распознавание";
+                    pcm.file, "ru-RU", true);
+            analysis.sttSource = "Vosk · локальная модель";
             if (analysis.transcript.isEmpty()) {
-                analysis.audioNote = "Системное распознавание вернуло пустой текст.";
+                analysis.audioNote = "Локальное распознавание вернуло пустой текст.";
             } else {
                 analysis.audioNote = "";
             }

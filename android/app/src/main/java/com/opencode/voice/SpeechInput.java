@@ -3,9 +3,10 @@ package com.opencode.voice;
 import android.content.Context;
 
 /**
- * Voice input facade. By default the system SpeechRecognizer is used. If the
- * active provider has provider speech recognition enabled, a cloud recorder
- * implementing the same callbacks is returned instead.
+ * Voice input facade. By default offline Vosk recognition with the bundled
+ * Russian model is used. If the active provider has provider speech
+ * recognition enabled and configured, a cloud recorder implementing the same
+ * callbacks is returned instead.
  */
 public interface SpeechInput {
     String PREF_PAUSE_MS = "voicePauseMs";
@@ -19,6 +20,9 @@ public interface SpeechInput {
     }
 
     interface Listener {
+        default void onLoading(String message) {
+        }
+
         void onReady();
 
         void onBeginningOfSpeech();
@@ -55,7 +59,7 @@ public interface SpeechInput {
     static SpeechInput create(Context context, Listener listener) {
         return usesCloud(context)
                 ? new CloudSpeechInput(context, listener)
-                : new AndroidSpeechInput(context, listener);
+                : new VoskSpeechInput(context, listener);
     }
 
     static boolean usesCloud(Context context) {

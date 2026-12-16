@@ -25,7 +25,7 @@ import java.util.concurrent.RejectedExecutionException;
 /**
  * Records one utterance and sends it to an OpenAI-compatible
  * /audio/transcriptions endpoint. Used only when the active provider exposes
- * speech recognition; otherwise AndroidSpeechInput is used.
+ * configured speech recognition; otherwise the local VoskSpeechInput is used.
  */
 public class CloudSpeechInput implements SpeechInput {
     private static final String TAG = "VoiceAssistant";

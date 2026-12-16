@@ -67,6 +67,25 @@ public class SettingsUiTest {
         }
     }
 
+    @Test
+    public void systemTabShowsMainPermissionsBlock() {
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 3) {
+                    tabs.getTabAt(3).select();
+                }
+            });
+            onView(withText("Основные разрешения")).check(matches(isDisplayed()));
+            onView(withText("Микрофон")).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Bluetooth-гарнитура")).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText(containsString("Геолокация:"))).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Фото, видео и аудио")).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Уведомления")).perform(scrollTo()).check(matches(isDisplayed()));
+        }
+    }
+
     private static TabLayout findTabs(View view) {
         if (view instanceof TabLayout) return (TabLayout) view;
         if (view instanceof ViewGroup) {

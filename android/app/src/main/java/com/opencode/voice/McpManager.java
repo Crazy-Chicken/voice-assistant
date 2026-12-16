@@ -236,7 +236,7 @@ public class McpManager {
                     toolRefs.put("device_file_search",
                             ref(server, "device_file_search", TYPE_FILES));
                     addTool(tools, server, "device_video_analyze",
-                            "Проанализировать видео или запись экрана: адаптивно выбрать ключевые кадры по всему видео (равномерное покрытие + смены сцен) и распознать речь, если настроен STT провайдера. Используй этот инструмент для видео, а не device_file_read или device_file_send_to_chat.",
+                            "Проанализировать видео или запись экрана: адаптивно выбрать ключевые кадры по всему видео (равномерное покрытие + смены сцен) и распознать речь встроенным локальным Vosk (или провайдерским STT, если он выбран и настроен). Используй этот инструмент для видео, а не device_file_read или device_file_send_to_chat.",
                             schema("uri", "string", "URI видео из device_file_search", true,
                                     "frames", "integer", "Максимум ключевых кадров, 3–24; по умолчанию 10", false));
                     toolRefs.put("device_video_analyze",

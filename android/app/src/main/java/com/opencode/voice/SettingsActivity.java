@@ -1,6 +1,7 @@
 package com.opencode.voice;
 
 import android.Manifest;
+import android.app.NotificationManager;
 import android.app.role.RoleManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -108,7 +109,6 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton ttsSourceButton;
     private MaterialButton ttsProviderModelButton;
     private MaterialButton ttsProviderVoiceButton;
-    private MaterialButton offlineSpeechButton;
     private MaterialButton voicePauseButton;
     private LinearLayout androidTtsGroup;
     private View ttsRateBlock;
@@ -118,6 +118,7 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton checkButton;
     private MaterialButton roleButton;
     private TextView roleStatusText;
+    private final List<MainPermissionRow> mainPermissionRows = new ArrayList<>();
     private MaterialButton testVoiceButton;
     private AudioWaveView testVoiceWave;
     private MaterialButton refreshStatsButton;
@@ -236,6 +237,7 @@ public class SettingsActivity extends AppCompatActivity {
         refreshModelConfigIfNeeded();
         updateTtsButtons();
         updateRoleStatus();
+        updateMainPermissionsUi();
         updateLocationPermissionUi();
         refreshTerminalUi();
     }
@@ -973,7 +975,7 @@ public class SettingsActivity extends AppCompatActivity {
         MaterialCardView sttCard = card();
         LinearLayout sttContent = cardContent(sttCard);
 
-        sttSourceButton = secondaryButton("Распознавание: Android");
+        sttSourceButton = secondaryButton("Распознавание: Vosk (локально)");
         sttSourceButton.setOnClickListener(v -> showSttSourceDialog());
         sttContent.addView(sttSourceButton);
 
@@ -981,17 +983,9 @@ public class SettingsActivity extends AppCompatActivity {
         sttProviderModelButton.setOnClickListener(v -> showProviderSpeechModelDialog(true));
         sttContent.addView(sttProviderModelButton);
 
-        offlineSpeechButton = secondaryButton("");
-        offlineSpeechButton.setOnClickListener(v -> {
-            boolean next = !prefs.getBoolean("speechOffline", false);
-            prefs.edit().putBoolean("speechOffline", next).apply();
-            updateInputButtons();
-        });
-        sttContent.addView(offlineSpeechButton);
-
         speechRouteText = muted("");
         sttContent.addView(speechRouteText);
-        sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или не настроено, используется Android SpeechRecognizer."));
+        sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или недоступно, используется встроенный локальный Vosk с русской моделью внутри APK — полностью офлайн."));
         content.addView(sttCard);
 
         content.addView(sectionTitle("Пауза перед отправкой"));
@@ -1143,11 +1137,218 @@ public class SettingsActivity extends AppCompatActivity {
         content.addView(roleCard);
         updateRoleStatus();
 
+        content.addView(sectionTitle("Основные разрешения"));
+        MaterialCardView permissionsCard = card();
+        LinearLayout permissionsContent = cardContent(permissionsCard);
+        permissionsContent.addView(muted("Проверьте, выданы ли приложению основные разрешения. Кнопки открывают системные настройки, где их можно выдать или изменить."));
+        mainPermissionRows.clear();
+        addMainPermissionRow(permissionsContent, "Микрофон",
+                "Нужен для голосового ввода и локального распознавания речи Vosk.",
+                "Открыть настройки микрофона",
+                new MainPermissionState() {
+                    @Override
+                    public boolean granted() {
+                        return checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                                == PackageManager.PERMISSION_GRANTED;
+                    }
+
+                    @Override
+                    public String status() {
+                        return granted() ? "Микрофон: разрешено"
+                                : "Микрофон: не разрешено";
+                    }
+                }, this::openAppPermissionSettings);
+        addMainPermissionRow(permissionsContent, "Bluetooth-гарнитура",
+                "Доступ к гарнитуре и наушникам на Android 12+.",
+                "Открыть настройки Bluetooth",
+                new MainPermissionState() {
+                    @Override
+                    public boolean granted() {
+                        return Build.VERSION.SDK_INT < 31
+                                || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                                == PackageManager.PERMISSION_GRANTED;
+                    }
+
+                    @Override
+                    public String status() {
+                        if (Build.VERSION.SDK_INT < 31) {
+                            return "Bluetooth: системное разрешение не требуется";
+                        }
+                        return granted() ? "Bluetooth-гарнитура: разрешено"
+                                : "Bluetooth-гарнитура: не разрешено";
+                    }
+                }, this::openAppPermissionSettings);
+        addMainPermissionRow(permissionsContent, "Геолокация",
+                "Нужна для погоды «сейчас», запросов «где я» и геоконтекста.",
+                "Открыть доступ к геолокации",
+                new MainPermissionState() {
+                    @Override
+                    public boolean granted() {
+                        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                                == PackageManager.PERMISSION_GRANTED
+                                || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                == PackageManager.PERMISSION_GRANTED;
+                    }
+
+                    @Override
+                    public String status() {
+                        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                                == PackageManager.PERMISSION_GRANTED) {
+                            return "Геолокация: разрешено (точная)";
+                        }
+                        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                == PackageManager.PERMISSION_GRANTED) {
+                            return "Геолокация: разрешено (примерно)";
+                        }
+                        return "Геолокация: не разрешено";
+                    }
+                }, this::openAppPermissionSettings);
+        addMainPermissionRow(permissionsContent, "Фото, видео и аудио",
+                "Доступ к Медиатеке для поиска и чтения файлов.",
+                "Открыть доступ к файлам",
+                new MainPermissionState() {
+                    @Override
+                    public boolean granted() {
+                        return filePermissionGranted();
+                    }
+
+                    @Override
+                    public String status() {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            int count = 0;
+                            if (checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES)
+                                    == PackageManager.PERMISSION_GRANTED) count++;
+                            if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
+                                    == PackageManager.PERMISSION_GRANTED) count++;
+                            if (checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO)
+                                    == PackageManager.PERMISSION_GRANTED) count++;
+                            if (count == 3) return "Фото, видео и аудио: разрешено";
+                            if (count > 0) return "Фото, видео и аудио: разрешено частично";
+                            return "Фото, видео и аудио: не разрешено";
+                        }
+                        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                == PackageManager.PERMISSION_GRANTED
+                                ? "Файлы и медиа: разрешено"
+                                : "Файлы и медиа: не разрешено";
+                    }
+                }, this::openAppPermissionSettings);
+        addMainPermissionRow(permissionsContent, "Уведомления",
+                "Нужны для фоновых ответов агента и запросов подтверждения.",
+                "Открыть настройки уведомлений",
+                new MainPermissionState() {
+                    @Override
+                    public boolean granted() {
+                        if (Build.VERSION.SDK_INT >= 33
+                                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED) {
+                            return false;
+                        }
+                        NotificationManager manager = (NotificationManager)
+                                getSystemService(NOTIFICATION_SERVICE);
+                        return manager == null || manager.areNotificationsEnabled();
+                    }
+
+                    @Override
+                    public String status() {
+                        if (Build.VERSION.SDK_INT >= 33
+                                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED) {
+                            return "Уведомления: не разрешено";
+                        }
+                        NotificationManager manager = (NotificationManager)
+                                getSystemService(NOTIFICATION_SERVICE);
+                        if (manager != null && !manager.areNotificationsEnabled()) {
+                            return "Уведомления: выключены в системе";
+                        }
+                        return "Уведомления: разрешено";
+                    }
+                }, this::openNotificationSettings);
+        content.addView(permissionsCard);
+        updateMainPermissionsUi();
+
         content.addView(sectionTitle("Триггер"));
         MaterialCardView triggerCard = card();
         LinearLayout triggerContent = cardContent(triggerCard);
         triggerContent.addView(muted("Долгое нажатие на сенсор наушников обрабатывает сам наушник: он отправляет системе команду VOICE_COMMAND. Приложение зарегистрировано как обработчик этой команды и как ассистент по умолчанию. Другие гарнитуры могут отправлять её своей кнопкой ассистента."));
         content.addView(triggerCard);
+    }
+
+    private interface MainPermissionState {
+        boolean granted();
+
+        String status();
+    }
+
+    private static final class MainPermissionRow {
+        final TextView status;
+        final MainPermissionState state;
+
+        MainPermissionRow(TextView status, MainPermissionState state) {
+            this.status = status;
+            this.state = state;
+        }
+    }
+
+    private void addMainPermissionRow(LinearLayout parent, String title,
+                                      String description, String buttonText,
+                                      MainPermissionState state, Runnable action) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setPadding(0, dp(12), 0, dp(4));
+        TextView name = new TextView(this);
+        name.setText(title);
+        name.setTextSize(15);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTextColor(ThemeManager.color(this, R.color.text));
+        block.addView(name);
+        TextView detail = new TextView(this);
+        detail.setText(description);
+        detail.setTextSize(12);
+        detail.setTextColor(ThemeManager.color(this, R.color.text_muted));
+        detail.setPadding(0, dp(2), 0, 0);
+        block.addView(detail);
+        TextView status = new TextView(this);
+        status.setTextSize(13);
+        status.setPadding(0, dp(6), 0, 0);
+        block.addView(status);
+        MaterialButton button = secondaryButton(buttonText);
+        button.setOnClickListener(v -> action.run());
+        block.addView(button);
+        parent.addView(block);
+        mainPermissionRows.add(new MainPermissionRow(status, state));
+    }
+
+    private void updateMainPermissionsUi() {
+        if (mainPermissionRows.isEmpty()) return;
+        for (MainPermissionRow row : mainPermissionRows) {
+            boolean granted = row.state.granted();
+            row.status.setText(row.state.status());
+            row.status.setTextColor(ThemeManager.color(this,
+                    granted ? R.color.primary : R.color.text_muted));
+        }
+    }
+
+    private void openAppPermissionSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception ignored) {
+                toast("Не удалось открыть системные настройки");
+            }
+        }
+    }
+
+    private void openNotificationSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(intent);
+        } catch (Exception e) {
+            openAppPermissionSettings();
+        }
     }
 
     private void updateRoleStatus() {
@@ -1300,6 +1501,7 @@ public class SettingsActivity extends AppCompatActivity {
             refreshToolsList();
             setStatus(granted ? "Доступ к файлам разрешён" : "Файлы: разрешение не выдано");
         }
+        updateMainPermissionsUi();
     }
 
     private boolean anyGranted(int[] grantResults) {
@@ -3406,7 +3608,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void showSttSourceDialog() {
         ProviderStore.Provider provider = activeProvider();
-        String[] labels = {"Android SpeechRecognizer", provider.name};
+        String[] labels = {"Локальный Vosk (встроенная модель)", provider.name};
         int selected = provider.supportsStt ? 1 : 0;
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Источник распознавания")
@@ -3421,7 +3623,7 @@ public class SettingsActivity extends AppCompatActivity {
                     providerStore.update(provider);
                     updateInputButtons();
                     setStatus("Распознавание: "
-                            + (provider.supportsStt ? provider.name : "Android"));
+                            + (provider.supportsStt ? provider.name : "Vosk (локально)"));
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
@@ -4140,14 +4342,9 @@ public class SettingsActivity extends AppCompatActivity {
         boolean providerStt = provider.supportsStt;
         boolean providerTts = provider.supportsTts;
 
-        if (offlineSpeechButton != null) {
-            offlineSpeechButton.setText("Офлайн-распознавание: "
-                    + (prefs.getBoolean("speechOffline", false) ? "включено" : "выключено"));
-            offlineSpeechButton.setVisibility(providerStt ? View.GONE : View.VISIBLE);
-        }
         if (sttSourceButton != null) {
             sttSourceButton.setText("Распознавание: "
-                    + (providerStt ? provider.name : "Android"));
+                    + (providerStt ? provider.name : "Vosk (локально)"));
         }
         if (sttProviderModelButton != null) {
             sttProviderModelButton.setVisibility(providerStt ? View.VISIBLE : View.GONE);
@@ -4161,9 +4358,11 @@ public class SettingsActivity extends AppCompatActivity {
                         + ". Используется OpenAI-совместимый /audio/transcriptions.");
             } else if (providerStt) {
                 speechRouteText.setText("Выбран провайдер " + provider.name
-                        + ", но не хватает ключа или модели STT. Сейчас используется Android SpeechRecognizer.");
+                        + ", но не хватает ключа или модели STT. Сейчас используется "
+                        + "локальный Vosk (встроенная модель ru 0.22).");
             } else {
-                speechRouteText.setText("Источник: Android SpeechRecognizer. Офлайн-режим работает при установленном офлайн-пакете.");
+                speechRouteText.setText("Источник: локальный Vosk · встроенная русская "
+                        + "модель ru 0.22 · работает полностью офлайн.");
             }
         }
 
