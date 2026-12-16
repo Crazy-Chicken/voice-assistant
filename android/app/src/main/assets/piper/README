@@ -1,11 +1,22 @@
 Piper VITS voices bundled for offline neural TTS:
 
-- irina: vits-piper-ru_RU-irina-medium-int8 from
-  https://huggingface.co/csukuangfj/vits-piper-ru_RU-irina-medium
-  (model.onnx, tokens.txt, model.onnx.json, MODEL_CARD)
-- denis: vits-piper-ru_RU-denis-medium-int8 from
-  https://huggingface.co/csukuangfj/vits-piper-ru_RU-denis-medium
-  (model.onnx, tokens.txt, model.onnx.json, MODEL_CARD)
+- irina: ru_RU-irina-medium (Piper 1.5, FP32) from
+  https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/irina/medium
+- denis: ru_RU-denis-medium (Piper 1.5, FP32) from
+  https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/denis/medium
+- dmitri: ru_RU-dmitri-medium (Piper 1.5, FP32) from
+  https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/dmitri/medium
+- ruslan: ru_RU-ruslan-medium (Piper 1.5, FP32) from
+  https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/ruslan/medium
+
+Each directory contains model.onnx (~60 MB, FP32), tokens.txt generated from
+the model's phoneme_id_map, model.onnx.json and MODEL_CARD. The ONNX metadata
+required by sherpa-onnx (sample_rate=22050, language=Russian, voice=ru,
+has_espeak=1) was added because the upstream Piper 1.5 export does not embed
+it. Inference uses Piper 1.5 settings noise_scale=0.5, noise_w=0.333.
+
+Voice licenses follow the upstream model cards: Denis and Dmitri are CC0,
+Ruslan is CC BY-NC-SA 4.0, Irina is based on RHVoice (see its MODEL_CARD).
 
 espeak-ng-data is not duplicated here: it is shipped inside
 android/app/libs/piper-phonemize-1.6.1.aar and extracted on first use.

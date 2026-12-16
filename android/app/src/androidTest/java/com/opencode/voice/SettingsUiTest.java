@@ -8,6 +8,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.junit.Assert.assertTrue;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
@@ -90,9 +91,38 @@ public class SettingsUiTest {
                     .perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("Скорость речи"))
                     .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText(containsString("Стиль субтитров:")))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Умное завершение речи"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
         } finally {
             if (oldSource == null) prefs.edit().remove("ttsSource").apply();
             else prefs.edit().putString("ttsSource", oldSource).apply();
+        }
+    }
+
+    @Test
+    public void subtitleStyleCanBeSwitchedInVoiceSettings() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        String oldStyle = prefs.getString(SubtitlePreferences.PREF, null);
+        prefs.edit().putString(SubtitlePreferences.PREF, SubtitlePreferences.BLOCK).apply();
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 2) {
+                    tabs.getTabAt(2).select();
+                }
+            });
+            onView(withText("Стиль субтитров: Блок текста"))
+                    .perform(scrollTo()).perform(click());
+            onView(withText("Бегущая строка (синхронная прокрутка)")).perform(click());
+            assertTrue("subtitle style should persist",
+                    SubtitlePreferences.TICKER.equals(SubtitlePreferences.get(context)));
+        } finally {
+            if (oldStyle == null) prefs.edit().remove(SubtitlePreferences.PREF).apply();
+            else prefs.edit().putString(SubtitlePreferences.PREF, oldStyle).apply();
         }
     }
 

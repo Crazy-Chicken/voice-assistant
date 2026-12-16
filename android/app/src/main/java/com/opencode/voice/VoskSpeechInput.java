@@ -25,9 +25,7 @@ import org.vosk.Recognizer;
 public final class VoskSpeechInput implements SpeechInput {
     private static final String TAG = "VoiceAssistant";
     private static final int CHUNK_BYTES = 3_200;
-    private static final int NO_SPEECH_MS = 9_000;
     private static final int MAX_RECORD_MS = 45_000;
-    private static final double SPEECH_RMS = 520.0;
 
     private final Context context;
     private final Listener listener;
@@ -106,7 +104,10 @@ public final class VoskSpeechInput implements SpeechInput {
         String lastPartial = "";
         StringBuilder transcript = new StringBuilder();
         long lastLevelAt = 0L;
-        long lastSpeechAt = startedAt;
+        long effectiveSilence = silenceMs;
+        boolean smartEndpoint = SpeechInput.smartEndpoint(context);
+        SmartEndpointDetector endpointDetector = new SmartEndpointDetector(startedAt);
+        long maxRecord = Math.max(MAX_RECORD_MS, effectiveSilence + 15_000L);
         try {
             mainHandler.post(() -> {
                 if (isCurrent(requestGeneration)) {
@@ -145,9 +146,6 @@ public final class VoskSpeechInput implements SpeechInput {
                 if (isCurrent(requestGeneration)) listener.onReady();
             });
 
-            long effectiveSilence = silenceMs;
-            long noSpeechTimeout = Math.max(NO_SPEECH_MS, effectiveSilence + 3_000L);
-            long maxRecord = Math.max(MAX_RECORD_MS, effectiveSilence + 15_000L);
             byte[] buffer = new byte[CHUNK_BYTES];
             while (!canceled && !stopRequested && isCurrent(requestGeneration)) {
                 int read = record.read(buffer, 0, buffer.length);
@@ -163,37 +161,13 @@ public final class VoskSpeechInput implements SpeechInput {
                         if (isCurrent(requestGeneration)) listener.onRmsChanged(value);
                     });
                 }
-                if (rms >= SPEECH_RMS) {
-                    if (!speechStarted) {
-                        speechStarted = true;
-                        if (!announcedStart) {
-                            announcedStart = true;
-                            mainHandler.post(() -> {
-                                if (isCurrent(requestGeneration)) {
-                                    listener.onBeginningOfSpeech();
-                                }
-                            });
-                        }
-                    }
-                    lastSpeechAt = now;
-                }
+                endpointDetector.onFrame(now, rms);
                 boolean endpoint = recognizer.acceptWaveForm(buffer, read);
                 if (endpoint) {
                     String result = LocalAsr.textOf(recognizer.getResult(), "text");
                     if (!result.isEmpty()) {
                         LocalAsr.appendText(transcript, result);
-                        if (!speechStarted) {
-                            speechStarted = true;
-                            lastSpeechAt = now;
-                            if (!announcedStart) {
-                                announcedStart = true;
-                                mainHandler.post(() -> {
-                                    if (isCurrent(requestGeneration)) {
-                                        listener.onBeginningOfSpeech();
-                                    }
-                                });
-                            }
-                        }
+                        endpointDetector.onText(now, transcript.toString(), true);
                     }
                     lastPartial = "";
                 } else {
@@ -201,18 +175,9 @@ public final class VoskSpeechInput implements SpeechInput {
                             recognizer.getPartialResult(), "partial");
                     if (!partial.isEmpty() && !partial.equals(lastPartial)) {
                         lastPartial = partial;
-                        if (!speechStarted) {
-                            speechStarted = true;
-                            if (!announcedStart) {
-                                announcedStart = true;
-                                mainHandler.post(() -> {
-                                    if (isCurrent(requestGeneration)) {
-                                        listener.onBeginningOfSpeech();
-                                    }
-                                });
-                            }
-                        }
-                        lastSpeechAt = now;
+                        String combined = transcript.length() == 0
+                                ? partial : transcript + " " + partial;
+                        endpointDetector.onText(now, combined, false);
                         final String partialText = partial;
                         mainHandler.post(() -> {
                             if (isCurrent(requestGeneration)) {
@@ -221,10 +186,18 @@ public final class VoskSpeechInput implements SpeechInput {
                         });
                     }
                 }
-                if (speechStarted && now - lastSpeechAt >= effectiveSilence) {
-                    break;
+                if (endpointDetector.isSpeechStarted() && !speechStarted) {
+                    speechStarted = true;
+                    if (!announcedStart) {
+                        announcedStart = true;
+                        mainHandler.post(() -> {
+                            if (isCurrent(requestGeneration)) {
+                                listener.onBeginningOfSpeech();
+                            }
+                        });
+                    }
                 }
-                if (!speechStarted && now - startedAt >= noSpeechTimeout) {
+                if (endpointDetector.shouldFinish(now, smartEndpoint, effectiveSilence)) {
                     break;
                 }
                 if (now - startedAt >= maxRecord) break;

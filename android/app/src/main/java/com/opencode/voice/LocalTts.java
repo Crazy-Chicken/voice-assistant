@@ -29,7 +29,9 @@ import java.util.List;
  */
 public final class LocalTts {
     public static final String PREF_VOICE = "localTtsVoice";
+    public static final String PREF_RATE = "localTtsRate";
     public static final String DEFAULT_VOICE = "irina";
+    public static final float DEFAULT_RATE = 1.0f;
 
     public static final class Voice {
         public final String id;
@@ -72,7 +74,9 @@ public final class LocalTts {
     private static final String TAG = "VoiceAssistant";
     private static final List<Voice> VOICES = Collections.unmodifiableList(Arrays.asList(
             new Voice("irina", "Ирина", "женский", "piper/irina", "ru"),
-            new Voice("denis", "Денис", "мужской", "piper/denis", "ru")));
+            new Voice("denis", "Денис", "мужской", "piper/denis", "ru"),
+            new Voice("dmitri", "Дмитрий", "мужской", "piper/dmitri", "ru"),
+            new Voice("ruslan", "Руслан", "мужской", "piper/ruslan", "ru")));
 
     private static final Object LOCK = new Object();
     private static final Object WARMUP_LOCK = new Object();
@@ -107,6 +111,18 @@ public final class LocalTts {
         Voice voice = findVoice(id);
         context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE)
                 .edit().putString(PREF_VOICE, voice.id).apply();
+    }
+
+    public static float rateFromPrefs(Context context) {
+        float value = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE)
+                .getFloat(PREF_RATE, DEFAULT_RATE);
+        return Math.max(0.5f, Math.min(2.0f, value));
+    }
+
+    public static void saveRate(Context context, float rate) {
+        float value = Math.max(0.5f, Math.min(2.0f, rate));
+        context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE)
+                .edit().putFloat(PREF_RATE, value).apply();
     }
 
     /**
@@ -219,6 +235,10 @@ public final class LocalTts {
             OfflineTtsVitsModelConfig vits = new OfflineTtsVitsModelConfig();
             vits.setModel(new File(dir, "model.onnx").getAbsolutePath());
             vits.setTokens(new File(dir, "tokens.txt").getAbsolutePath());
+            // Piper 1.5+ Russian models are trained for lower stochastic noise.
+            vits.setNoiseScale(0.5f);
+            vits.setNoiseScaleW(0.333f);
+            vits.setLengthScale(1.0f);
             config.getModel().setVits(vits);
             config.getModel().setNumThreads(2);
             config.getModel().setProvider("cpu");

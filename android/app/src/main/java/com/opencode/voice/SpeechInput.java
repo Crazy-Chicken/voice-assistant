@@ -10,6 +10,7 @@ import android.content.Context;
  */
 public interface SpeechInput {
     String PREF_PAUSE_MS = "voicePauseMs";
+    String PREF_SMART_ENDPOINT = "smartEndpoint";
     long DEFAULT_PAUSE_MS = 8_000L;
 
     static long pauseMs(android.content.Context context) {
@@ -17,6 +18,12 @@ public interface SpeechInput {
                 .getSharedPreferences("opencode_voice", android.content.Context.MODE_PRIVATE);
         long value = prefs.getLong(PREF_PAUSE_MS, DEFAULT_PAUSE_MS);
         return Math.max(1_000L, Math.min(30_000L, value));
+    }
+
+    static boolean smartEndpoint(android.content.Context context) {
+        android.content.SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences("opencode_voice", android.content.Context.MODE_PRIVATE);
+        return prefs.getBoolean(PREF_SMART_ENDPOINT, true);
     }
 
     interface Listener {

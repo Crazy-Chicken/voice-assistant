@@ -134,6 +134,8 @@ public class MainActivity extends AppCompatActivity
     private TextView audioRouteText;
     private TextView subtitleUser;
     private SyncedTickerView subtitleAssistant;
+    private BlockSubtitleView subtitleBlock;
+    private String appliedSubtitleStyle = "";
     private MaterialCardView subtitleCard;
     private MaterialButton modeButton;
     private MaterialButton agentModeButton;
@@ -262,6 +264,9 @@ public class MainActivity extends AppCompatActivity
                 if (subtitleAssistant != null) {
                     subtitleAssistant.setProgress(charPosition, rangeStart, rangeEnd);
                 }
+                if (subtitleBlock != null) {
+                    subtitleBlock.setProgress(charPosition, rangeStart, rangeEnd);
+                }
             }
 
             @Override
@@ -272,6 +277,7 @@ public class MainActivity extends AppCompatActivity
                 }
             }
         });
+        applySubtitleStyle();
         applyModeUi();
         renderChat();
         if (!providerReady()) {
@@ -334,6 +340,10 @@ public class MainActivity extends AppCompatActivity
         }
         if (providerStore != null) providerStore.reload();
         if (tts != null) tts.refresh();
+        String subtitleStyle = SubtitlePreferences.get(this);
+        if (!subtitleStyle.equals(appliedSubtitleStyle)) {
+            applySubtitleStyle();
+        }
         String savedSession = prefs.getString("currentSessionId", "");
         if (!savedSession.isEmpty()) currentSessionId = savedSession;
         chatStore.reload();
@@ -530,8 +540,18 @@ public class MainActivity extends AppCompatActivity
         subtitleAssistant.setTextSizeSp(15f);
         subtitleAssistant.setTextColor(ThemeManager.color(this, R.color.text));
         subtitleAssistant.setHighlightColor(ThemeManager.color(this, R.color.primary));
+        subtitleAssistant.setFadeColor(ThemeManager.color(this, R.color.surface_high));
         subtitleAssistant.setPadding(0, dp(4), 0, dp(4));
         subtitleContent.addView(subtitleAssistant, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        subtitleBlock = new BlockSubtitleView(this);
+        subtitleBlock.setTextSizeSp(15f);
+        subtitleBlock.setTextColor(ThemeManager.color(this, R.color.text));
+        subtitleBlock.setHighlightColor(ThemeManager.color(this, R.color.primary));
+        subtitleBlock.setFadeColor(ThemeManager.color(this, R.color.surface_high));
+        subtitleBlock.setPadding(0, dp(4), 0, dp(4));
+        subtitleBlock.setVisibility(View.GONE);
+        subtitleContent.addView(subtitleBlock, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         subtitleCard.addView(subtitleContent, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -3159,21 +3179,70 @@ public class MainActivity extends AppCompatActivity
     private void showSubtitles(String user, String assistant) {
         if (subtitleCard == null) return;
         if (user != null && !user.isEmpty()) {
-            setMarqueeText(subtitleUser, "Вы: " + user);
+            setUserSubtitleText("Вы: " + user);
             subtitleUser.setVisibility(View.VISIBLE);
         } else {
             subtitleUser.setVisibility(View.GONE);
         }
-        subtitleAssistant.setText(assistant == null ? "" : assistant);
+        String assistantText = assistant == null ? "" : assistant;
+        subtitleAssistant.setText(assistantText);
         subtitleAssistant.setProgress(0f, -1, -1);
+        subtitleBlock.setText(assistantText);
+        subtitleBlock.setProgress(0f, -1, -1);
         subtitleCard.setVisibility(View.VISIBLE);
     }
 
     private void hideSubtitles() {
         if (subtitleCard == null) return;
         subtitleCard.setVisibility(View.GONE);
-        setMarqueeText(subtitleUser, "");
+        userSubtitleClear();
         subtitleAssistant.setText("");
+        subtitleBlock.setText("");
+    }
+
+    private void setUserSubtitleText(String value) {
+        if (subtitleUser == null) return;
+        if (SubtitlePreferences.isBlock(this)) {
+            subtitleUser.setSelected(false);
+            subtitleUser.setText(value == null ? "" : value);
+        } else {
+            setMarqueeText(subtitleUser, value);
+        }
+    }
+
+    private void userSubtitleClear() {
+        if (subtitleUser == null) return;
+        subtitleUser.setSelected(false);
+        subtitleUser.setText("");
+        subtitleUser.setSelected(SubtitlePreferences.TICKER.equals(SubtitlePreferences.get(this)));
+    }
+
+    private void applySubtitleStyle() {
+        if (subtitleCard == null) return;
+        String style = SubtitlePreferences.get(this);
+        appliedSubtitleStyle = style;
+        boolean block = SubtitlePreferences.BLOCK.equals(style);
+        if (subtitleUser != null) {
+            if (block) {
+                subtitleUser.setSelected(false);
+                subtitleUser.setSingleLine(false);
+                subtitleUser.setMaxLines(2);
+                subtitleUser.setHorizontallyScrolling(false);
+                subtitleUser.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                subtitleUser.setMarqueeRepeatLimit(0);
+                subtitleUser.setHorizontalFadingEdgeEnabled(false);
+            } else {
+                configureMarquee(subtitleUser);
+            }
+            subtitleUser.requestLayout();
+            subtitleUser.invalidate();
+        }
+        if (subtitleAssistant != null) {
+            subtitleAssistant.setVisibility(block ? View.GONE : View.VISIBLE);
+        }
+        if (subtitleBlock != null) {
+            subtitleBlock.setVisibility(block ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void showLastExchangeSubtitles() {

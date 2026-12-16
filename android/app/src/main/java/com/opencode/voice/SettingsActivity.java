@@ -109,7 +109,12 @@ public class SettingsActivity extends AppCompatActivity {
     private MaterialButton ttsSourceButton;
     private MaterialButton ttsProviderModelButton;
     private MaterialButton ttsProviderVoiceButton;
+    private Slider ttsRateSlider;
+    private boolean updatingTtsRate;
     private MaterialButton voicePauseButton;
+    private LinearLayout voicePauseBlock;
+    private SwitchMaterial smartEndpointSwitch;
+    private MaterialButton subtitleStyleButton;
     private LinearLayout androidTtsGroup;
     private LinearLayout localTtsGroup;
     private MaterialButton localVoiceButton;
@@ -990,14 +995,29 @@ public class SettingsActivity extends AppCompatActivity {
         sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или недоступно, используется встроенный локальный Vosk с русской моделью внутри APK — полностью офлайн."));
         content.addView(sttCard);
 
-        content.addView(sectionTitle("Пауза перед отправкой"));
+        content.addView(sectionTitle("Окончание речи"));
         MaterialCardView pauseCard = card();
         LinearLayout pauseContent = cardContent(pauseCard);
+        smartEndpointSwitch = new SwitchMaterial(this);
+        smartEndpointSwitch.setText("Умное завершение речи");
+        smartEndpointSwitch.setTextSize(14);
+        smartEndpointSwitch.setChecked(SpeechInput.smartEndpoint(this));
+        smartEndpointSwitch.setOnCheckedChangeListener((buttonView, checked) -> {
+            prefs.edit().putBoolean(SpeechInput.PREF_SMART_ENDPOINT, checked).apply();
+            updateEndpointUi();
+            setStatus("Умное завершение речи " + (checked ? "включено" : "выключено"));
+        });
+        pauseContent.addView(smartEndpointSwitch);
+        pauseContent.addView(muted("Само определяет конец фразы: Vosk подтверждает завершение, короткая пауза ~1 с (для незаконченной мысли — до ~2.5 с)."));
+        voicePauseBlock = new LinearLayout(this);
+        voicePauseBlock.setOrientation(LinearLayout.VERTICAL);
         voicePauseButton = secondaryButton("");
         updateVoicePauseButton();
         voicePauseButton.setOnClickListener(v -> showVoicePauseDialog());
-        pauseContent.addView(voicePauseButton);
-        pauseContent.addView(muted("Сколько ждать тишины, прежде чем отправить запрос. Больше — время подумать и договорить, но ответ начнётся позже. По умолчанию 8 секунд."));
+        voicePauseBlock.addView(voicePauseButton);
+        voicePauseBlock.addView(muted("Фиксированная пауза используется, когда умное завершение выключено. По умолчанию 8 секунд."));
+        pauseContent.addView(voicePauseBlock);
+        updateEndpointUi();
         content.addView(pauseCard);
 
         content.addView(sectionTitle("Озвучивание ответов"));
@@ -1035,12 +1055,18 @@ public class SettingsActivity extends AppCompatActivity {
         androidTtsGroup.addView(ttsVoiceButton);
         ttsContent.addView(androidTtsGroup);
 
-        Slider rateSlider = addSlider(ttsContent, "Скорость речи", 0.5f, 1.5f, 0.05f,
-                prefs.getFloat("ttsRate", 1.0f), 1, value -> {
-                    prefs.edit().putFloat("ttsRate", value).apply();
-                    if (tts != null) tts.setRate(value);
+        ttsRateSlider = addSlider(ttsContent, "Скорость речи", 0.5f, 1.5f, 0.05f,
+                initialTtsRate(), 1, value -> {
+                    if (updatingTtsRate) return;
+                    if (TtsManager.SOURCE_LOCAL.equals(currentTtsSource())) {
+                        prefs.edit().putFloat(LocalTts.PREF_RATE, value).apply();
+                        if (tts != null) tts.setLocalRate(value);
+                    } else {
+                        prefs.edit().putFloat("ttsRate", value).apply();
+                        if (tts != null) tts.setRate(value);
+                    }
                 });
-        ttsRateBlock = (View) rateSlider.getParent();
+        ttsRateBlock = (View) ttsRateSlider.getParent();
         Slider pitchSlider = addSlider(ttsContent, "Высота голоса (Android)", 0.5f, 1.5f, 0.05f,
                 prefs.getFloat("ttsPitch", 1.0f), 1, value -> {
                     if (tts != null) tts.setPitch(value);
@@ -1063,6 +1089,16 @@ public class SettingsActivity extends AppCompatActivity {
         ttsContent.addView(ttsRouteText);
         ttsContent.addView(muted("Локальная нейросеть Piper работает офлайн на встроенных русских голосах. Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если выбранный источник недоступен или вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
         content.addView(ttsCard);
+
+        content.addView(sectionTitle("Субтитры голосового режима"));
+        MaterialCardView subtitleStyleCard = card();
+        LinearLayout subtitleStyleContent = cardContent(subtitleStyleCard);
+        subtitleStyleButton = secondaryButton("");
+        updateSubtitleStyleButton();
+        subtitleStyleButton.setOnClickListener(v -> showSubtitleStyleDialog());
+        subtitleStyleContent.addView(subtitleStyleButton);
+        subtitleStyleContent.addView(muted("Блок текста показывает окно до 5 строк: старые строки плавно уходят по мере озвучки, новые появляются. Бегущая строка показывает одну строку, которая прокручивается и подсвечивает текущее слово."));
+        content.addView(subtitleStyleCard);
 
         content.addView(sectionTitle("Голосовые подтверждения"));
         MaterialCardView permissionVoiceCard = card();
@@ -1106,6 +1142,42 @@ public class SettingsActivity extends AppCompatActivity {
         if (voicePauseButton == null) return;
         long seconds = SpeechInput.pauseMs(this) / 1000L;
         voicePauseButton.setText("Пауза перед отправкой: " + seconds + " с");
+    }
+
+    private void updateEndpointUi() {
+        boolean smart = smartEndpointSwitch == null
+                ? SpeechInput.smartEndpoint(this) : smartEndpointSwitch.isChecked();
+        if (voicePauseBlock != null) {
+            voicePauseBlock.setVisibility(smart ? View.GONE : View.VISIBLE);
+        }
+        updateVoicePauseButton();
+    }
+
+    private void updateSubtitleStyleButton() {
+        if (subtitleStyleButton == null) return;
+        String style = SubtitlePreferences.get(this);
+        subtitleStyleButton.setText("Стиль субтитров: "
+                + (SubtitlePreferences.TICKER.equals(style) ? "Бегущая строка" : "Блок текста"));
+    }
+
+    private void showSubtitleStyleDialog() {
+        String[] labels = {
+                "Блок текста (строки сменяются по мере речи)",
+                "Бегущая строка (синхронная прокрутка)"
+        };
+        int selected = SubtitlePreferences.TICKER.equals(SubtitlePreferences.get(this)) ? 1 : 0;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Стиль субтитров")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    String style = which == 1 ? SubtitlePreferences.TICKER : SubtitlePreferences.BLOCK;
+                    SubtitlePreferences.set(this, style);
+                    updateSubtitleStyleButton();
+                    setStatus("Стиль субтитров: "
+                            + (which == 1 ? "Бегущая строка" : "Блок текста"));
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void showVoicePauseDialog() {
@@ -4388,6 +4460,35 @@ public class SettingsActivity extends AppCompatActivity {
                 .show();
     }
 
+    private float initialTtsRate() {
+        float value;
+        if (prefs.contains("ttsSource")) {
+            value = TtsManager.SOURCE_LOCAL.equals(currentTtsSource())
+                    ? prefs.getFloat(LocalTts.PREF_RATE, LocalTts.DEFAULT_RATE)
+                    : prefs.getFloat("ttsRate", 1.0f);
+        } else {
+            value = prefs.getFloat(LocalTts.PREF_RATE, LocalTts.DEFAULT_RATE);
+        }
+        return Math.max(0.5f, Math.min(1.5f, value));
+    }
+
+    private void syncTtsRateSlider() {
+        if (ttsRateSlider == null) return;
+        float value = TtsManager.SOURCE_LOCAL.equals(currentTtsSource())
+                ? prefs.getFloat(LocalTts.PREF_RATE, LocalTts.DEFAULT_RATE)
+                : prefs.getFloat("ttsRate", 1.0f);
+        value = Math.max(0.5f, Math.min(1.5f, value));
+        if (Math.abs(ttsRateSlider.getValue() - value) < 0.001f) return;
+        updatingTtsRate = true;
+        try {
+            ttsRateSlider.setValue(value);
+        } catch (Exception ignored) {
+            // slider rejected an out-of-step persisted value
+        } finally {
+            updatingTtsRate = false;
+        }
+    }
+
     private String currentTtsSource() {
         if (tts != null) return tts.getSource();
         String saved = prefs.getString("ttsSource", "");
@@ -4459,6 +4560,7 @@ public class SettingsActivity extends AppCompatActivity {
         if (ttsRateBlock != null) {
             ttsRateBlock.setVisibility((localTts || androidTts) ? View.VISIBLE : View.GONE);
         }
+        syncTtsRateSlider();
         if (ttsPitchBlock != null) {
             ttsPitchBlock.setVisibility(androidTts ? View.VISIBLE : View.GONE);
         }

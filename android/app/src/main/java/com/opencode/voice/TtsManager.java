@@ -80,6 +80,7 @@ public class TtsManager {
     private String source = SOURCE_LOCAL;
     private String localVoiceId = LocalTts.DEFAULT_VOICE;
     private float rate = 1.0f;
+    private float localRate = LocalTts.DEFAULT_RATE;
     private float pitch = 1.0f;
 
     private volatile String activeUtteranceId = "";
@@ -198,6 +199,8 @@ public class TtsManager {
         engine = prefs.getString("ttsEngine", "");
         voice = prefs.getString("ttsVoice", "");
         rate = prefs.getFloat("ttsRate", 1.0f);
+        localRate = Math.max(0.5f, Math.min(2.0f,
+                prefs.getFloat(LocalTts.PREF_RATE, LocalTts.DEFAULT_RATE)));
         pitch = prefs.getFloat("ttsPitch", 1.0f);
         localVoiceId = LocalTts.findVoice(prefs.getString(LocalTts.PREF_VOICE,
                 LocalTts.DEFAULT_VOICE)).id;
@@ -218,6 +221,8 @@ public class TtsManager {
         String savedEngine = prefs.getString("ttsEngine", "");
         String savedVoice = prefs.getString("ttsVoice", "");
         float savedRate = prefs.getFloat("ttsRate", 1.0f);
+        float savedLocalRate = Math.max(0.5f, Math.min(2.0f,
+                prefs.getFloat(LocalTts.PREF_RATE, LocalTts.DEFAULT_RATE)));
         float savedPitch = prefs.getFloat("ttsPitch", 1.0f);
         String savedLocalVoice = LocalTts.findVoice(prefs.getString(LocalTts.PREF_VOICE,
                 LocalTts.DEFAULT_VOICE)).id;
@@ -227,6 +232,7 @@ public class TtsManager {
         engine = savedEngine;
         voice = savedVoice;
         rate = savedRate;
+        localRate = savedLocalRate;
         pitch = savedPitch;
         localVoiceId = savedLocalVoice;
         source = savedSource;
@@ -671,7 +677,7 @@ public class TtsManager {
         localVoiceId = voiceId;
         final int generation = ++localGeneration;
         final LocalSpeechSession session = new LocalSpeechSession(
-                generation, text, chunks, voiceId, rate);
+                generation, text, chunks, voiceId, localRate);
         localSession = session;
         activeText = text;
         notifySpeaking(true);
@@ -1028,6 +1034,11 @@ public class TtsManager {
         rate = value;
         prefs.edit().putFloat("ttsRate", value).apply();
         applyRatePitch();
+    }
+
+    public void setLocalRate(float value) {
+        localRate = Math.max(0.5f, Math.min(2.0f, value));
+        LocalTts.saveRate(context, localRate);
     }
 
     public void setPitch(float value) {

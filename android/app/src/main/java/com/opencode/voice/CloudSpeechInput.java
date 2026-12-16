@@ -31,9 +31,7 @@ public class CloudSpeechInput implements SpeechInput {
     private static final String TAG = "VoiceAssistant";
     private static final int SAMPLE_RATE = 16_000;
     private static final int SILENCE_MS = 2_000;
-    private static final int NO_SPEECH_MS = 9_000;
     private static final int MAX_RECORD_MS = 45_000;
-    private static final double SPEECH_RMS = 520.0;
 
     private final Context context;
     private final Listener listener;
@@ -112,8 +110,9 @@ public class CloudSpeechInput implements SpeechInput {
         }
         ByteArrayOutputStream pcm = new ByteArrayOutputStream();
         boolean speechStarted = false;
-        long lastSpeechAt = 0;
         long lastLevelAt = 0;
+        SmartEndpointDetector endpointDetector = new SmartEndpointDetector(startedAt);
+        boolean smartEndpoint = SpeechInput.smartEndpoint(context);
         int minBuffer;
         try {
             minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE,
@@ -156,21 +155,16 @@ public class CloudSpeechInput implements SpeechInput {
                     }
                 });
             }
-            if (rms >= SPEECH_RMS) {
-                if (!speechStarted) {
-                    speechStarted = true;
-                    mainHandler.post(() -> {
-                        if (requestGeneration == generation && !canceled) {
-                            listener.onBeginningOfSpeech();
-                        }
-                    });
-                }
-                lastSpeechAt = now;
+            endpointDetector.onFrame(now, rms);
+            if (endpointDetector.isSpeechStarted() && !speechStarted) {
+                speechStarted = true;
+                mainHandler.post(() -> {
+                    if (requestGeneration == generation && !canceled) {
+                        listener.onBeginningOfSpeech();
+                    }
+                });
             }
-            if (speechStarted && now - lastSpeechAt >= silenceMs) break;
-            if (!speechStarted && now - startedAt >= Math.max(NO_SPEECH_MS, silenceMs + 3_000L)) {
-                break;
-            }
+            if (endpointDetector.shouldFinish(now, smartEndpoint, silenceMs)) break;
             if (now - startedAt >= Math.max(MAX_RECORD_MS, silenceMs + 15_000L)) break;
         }
 

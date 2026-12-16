@@ -2,8 +2,11 @@ package com.opencode.voice;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.View;
@@ -16,11 +19,13 @@ import android.view.accessibility.AccessibilityNodeInfo;
  * the active voice (including pauses and changed speech rate).
  */
 public class SyncedTickerView extends View {
-    private static final float ANCHOR_FRACTION = 0.60f;
+    private static final float ANCHOR_FRACTION = 0.58f;
     private static final float SMOOTHING_MS = 55f;
 
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint highlightTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fadePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF highlightRect = new RectF();
 
     private String text = "";
@@ -30,6 +35,7 @@ public class SyncedTickerView extends View {
     private float scrollOffset;
     private float targetScroll;
     private int highlightColor = 0x33000000;
+    private int fadeColor = Color.TRANSPARENT;
 
     private boolean frameScheduled;
     private long lastFrameNanos;
@@ -63,13 +69,17 @@ public class SyncedTickerView extends View {
         textPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f,
                 getResources().getDisplayMetrics()));
         highlightPaint.setStyle(Paint.Style.FILL);
+        highlightTextPaint.setTextSize(textPaint.getTextSize());
+        highlightTextPaint.setStyle(Paint.Style.FILL);
         setFocusable(false);
         setFocusableInTouchMode(false);
     }
 
     public void setTextSizeSp(float sizeSp) {
-        textPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
-                sizeSp, getResources().getDisplayMetrics()));
+        float px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
+                sizeSp, getResources().getDisplayMetrics());
+        textPaint.setTextSize(px);
+        highlightTextPaint.setTextSize(px);
         requestLayout();
         invalidate();
     }
@@ -81,6 +91,14 @@ public class SyncedTickerView extends View {
 
     public void setHighlightColor(int color) {
         highlightColor = color;
+        highlightPaint.setColor(color);
+        highlightPaint.setAlpha(44);
+        highlightTextPaint.setColor(color);
+        invalidate();
+    }
+
+    public void setFadeColor(int color) {
+        fadeColor = color;
         invalidate();
     }
 
@@ -245,28 +263,58 @@ public class SyncedTickerView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (text.isEmpty()) return;
-        int contentWidth = getContentWidth();
-        if (contentWidth <= 0) return;
         int left = getPaddingLeft();
+        int right = getWidth() - getPaddingRight();
+        int contentWidth = right - left;
+        if (contentWidth <= 0) return;
         int top = getPaddingTop();
         int bottom = getHeight() - getPaddingBottom();
         Paint.FontMetrics fm = textPaint.getFontMetrics();
         float baseline = top + (bottom - top) / 2f - (fm.ascent + fm.descent) / 2f;
+        float textX = left - scrollOffset;
+
+        float textWidth = textPaint.measureText(text);
+        float maxScroll = Math.max(0f, textWidth - contentWidth);
+        float wordX1 = 0f;
+        float wordX2 = 0f;
+        boolean hasHighlight = highlightStart >= 0 && highlightEnd > highlightStart
+                && highlightEnd <= text.length();
 
         canvas.save();
-        canvas.clipRect(left, top, left + contentWidth, getHeight() - getPaddingBottom());
-        if (highlightStart >= 0 && highlightEnd > highlightStart && highlightEnd <= text.length()) {
-            float x1 = left + textPaint.measureText(text, 0, highlightStart) - scrollOffset;
-            float x2 = left + textPaint.measureText(text, 0, highlightEnd) - scrollOffset;
-            float pad = dp(2f);
-            highlightRect.set(x1 - pad, top + dp(1f), x2 + pad,
-                    getHeight() - getPaddingBottom() - dp(1f));
-            highlightPaint.setColor(highlightColor);
-            highlightPaint.setAlpha(48);
+        canvas.clipRect(left, 0, right, getHeight());
+        if (hasHighlight) {
+            wordX1 = textX + textPaint.measureText(text, 0, highlightStart);
+            wordX2 = textX + textPaint.measureText(text, 0, highlightEnd);
+            float pad = dp(3f);
+            highlightRect.set(wordX1 - pad, baseline + fm.ascent - dp(1f),
+                    wordX2 + pad, baseline + fm.descent + dp(1f));
             canvas.drawRoundRect(highlightRect, dp(5f), dp(5f), highlightPaint);
         }
-        canvas.drawText(text, left - scrollOffset, baseline, textPaint);
+        canvas.drawText(text, textX, baseline, textPaint);
+        if (hasHighlight) {
+            canvas.save();
+            canvas.clipRect(wordX1, top, wordX2, bottom);
+            canvas.drawText(text, highlightStart, highlightEnd, wordX1, baseline,
+                    highlightTextPaint);
+            canvas.restore();
+        }
         canvas.restore();
+
+        if (maxScroll > 0f && fadeColor != Color.TRANSPARENT) {
+            int fadeWidth = (int) Math.min(contentWidth / 3f, dp(28));
+            int transparent = fadeColor & 0x00FFFFFF;
+            if (scrollOffset > 0.5f) {
+                fadePaint.setShader(new LinearGradient(left, 0, left + fadeWidth, 0,
+                        fadeColor, transparent, Shader.TileMode.CLAMP));
+                canvas.drawRect(left, top, left + fadeWidth, bottom, fadePaint);
+            }
+            if (scrollOffset < maxScroll - 0.5f) {
+                fadePaint.setShader(new LinearGradient(right - fadeWidth, 0, right, 0,
+                        transparent, fadeColor, Shader.TileMode.CLAMP));
+                canvas.drawRect(right - fadeWidth, top, right, bottom, fadePaint);
+            }
+            fadePaint.setShader(null);
+        }
     }
 
     @Override
