@@ -499,6 +499,48 @@ public class SettingsUiTest {
         }
     }
 
+    @Test
+    public void agentDetailsSwitchCanBeDisabledInViewSettings() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        boolean had = prefs.contains(ChatDisplayPreferences.PREF_AGENT_DETAILS);
+        boolean old = prefs.getBoolean(ChatDisplayPreferences.PREF_AGENT_DETAILS, true);
+        prefs.edit().remove(ChatDisplayPreferences.PREF_AGENT_DETAILS).commit();
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 8) tabs.getTabAt(8).select();
+            });
+            onView(withText("Показывать подробности агента"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            assertTrue("agent details should be shown by default",
+                    ChatDisplayPreferences.showAgentDetails(context));
+            scenario.onActivity(activity -> {
+                try {
+                    java.lang.reflect.Field field = SettingsActivity.class
+                            .getDeclaredField("showAgentDetailsSwitch");
+                    field.setAccessible(true);
+                    com.google.android.material.switchmaterial.SwitchMaterial toggle =
+                            (com.google.android.material.switchmaterial.SwitchMaterial)
+                                    field.get(activity);
+                    assertNotNull(toggle);
+                    toggle.performClick();
+                    assertFalse("details should be disabled by the switch",
+                            ChatDisplayPreferences.showAgentDetails(context));
+                    toggle.performClick();
+                    assertTrue("details should be enabled again",
+                            ChatDisplayPreferences.showAgentDetails(context));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        } finally {
+            if (had) prefs.edit().putBoolean(ChatDisplayPreferences.PREF_AGENT_DETAILS, old).commit();
+            else prefs.edit().remove(ChatDisplayPreferences.PREF_AGENT_DETAILS).commit();
+        }
+    }
+
     private static TabLayout findTabs(View view) {
         if (view instanceof TabLayout) return (TabLayout) view;
         if (view instanceof ViewGroup) {

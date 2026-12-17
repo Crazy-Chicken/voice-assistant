@@ -1834,24 +1834,59 @@ public class MainActivity extends AppCompatActivity
             chatContainer.addView(welcome, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
+            boolean showAgentDetails = ChatDisplayPreferences.showAgentDetails(this);
+            java.util.Set<String> renderedRuns = new LinkedHashSet<>();
             for (ChatStore.Message message : session.messages) {
-                if ("assistant".equals(message.role)
+                boolean assistant = "assistant".equals(message.role);
+                AgentRunStore.Run linked = null;
+                if (showAgentDetails && assistant
                         && message.agentRunId != null && !message.agentRunId.isEmpty()
                         && agentRunStore != null) {
-                    AgentRunStore.Run linked = agentRunStore.get(message.agentRunId);
-                    if (linked != null && isAgentRun(linked)) {
-                        addAgentRunCard(chatContainer, linked);
+                    AgentRunStore.Run candidate = agentRunStore.get(message.agentRunId);
+                    if (candidate != null && isAgentRun(candidate)) {
+                        linked = candidate;
                     }
                 }
-                addBubble(message.role, message.content,
-                        message.attachmentUri, message.attachmentName, message.attachmentMime);
+                if (linked != null) {
+                    renderedRuns.add(linked.id);
+                    LinearLayout group = new LinearLayout(this);
+                    group.setOrientation(LinearLayout.VERTICAL);
+                    LinearLayout runHolder = buildAgentRunCard(linked);
+                    if (runHolder != null) {
+                        LinearLayout.LayoutParams runLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                        runLp.bottomMargin = dp(4);
+                        group.addView(runHolder, runLp);
+                    }
+                    View bubbleRow = buildBubbleRow(message.role, message.content,
+                            message.attachmentUri, message.attachmentName,
+                            message.attachmentMime);
+                    if (bubbleRow != null) {
+                        group.addView(bubbleRow, new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT));
+                    }
+                    if (group.getChildCount() > 0) {
+                        LinearLayout.LayoutParams groupLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                        groupLp.topMargin = dp(10);
+                        chatContainer.addView(group, groupLp);
+                    }
+                } else {
+                    addBubble(message.role, message.content,
+                            message.attachmentUri, message.attachmentName,
+                            message.attachmentMime);
+                }
             }
-            AgentRunStore.Run latest = agentRunStore == null ? null
-                    : agentRunStore.latestForSession(currentSessionId);
-            if (latest != null && latest.isActive() && isAgentRun(latest)) {
+            AgentRunStore.Run latest = showAgentDetails && agentRunStore != null
+                    ? agentRunStore.latestForSession(currentSessionId) : null;
+            if (latest != null && !renderedRuns.contains(latest.id)
+                    && latest.isActive() && isAgentRun(latest)) {
                 activeAgentHolder = addAgentRunCard(chatContainer, latest);
                 activeAgentRunId = latest.id;
-            } else if (latest != null
+            } else if (latest != null && !renderedRuns.contains(latest.id)
                     && AgentRunStore.STATUS_INTERRUPTED.equals(latest.status)
                     && isAgentRun(latest)) {
                 addAgentRunCard(chatContainer, latest);
@@ -1871,14 +1906,22 @@ public class MainActivity extends AppCompatActivity
         return distance <= dp(80);
     }
 
-    private LinearLayout addAgentRunCard(LinearLayout parent, AgentRunStore.Run run) {
+    private LinearLayout buildAgentRunCard(AgentRunStore.Run run) {
+        if (run == null) return null;
         LinearLayout holder = new LinearLayout(this);
         holder.setOrientation(LinearLayout.VERTICAL);
+        fillAgentRunCard(holder, run);
+        return holder;
+    }
+
+    private LinearLayout addAgentRunCard(LinearLayout parent, AgentRunStore.Run run) {
+        LinearLayout holder = buildAgentRunCard(run);
+        if (holder == null) return null;
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(6);
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(2);
         parent.addView(holder, lp);
-        fillAgentRunCard(holder, run);
         return holder;
     }
 
@@ -1898,7 +1941,7 @@ public class MainActivity extends AppCompatActivity
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(14), dp(10), dp(14), dp(9));
+        content.setPadding(dp(14), dp(9), dp(14), dp(8));
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -1929,83 +1972,78 @@ public class MainActivity extends AppCompatActivity
         meta.setTextSize(11);
         meta.setTextColor(ThemeManager.color(this, R.color.text_muted));
         header.addView(meta);
-        header.setPadding(0, 0, 0, dp(2));
+        header.setPadding(0, 0, 0, dp(1));
         header.setOnClickListener(v -> toggleAgentRun(run.id));
         content.addView(header);
 
-        if (agentRunStore != null) {
-            List<AgentRunStore.Run> helpers = agentRunStore.childrenOf(run.id);
-            if (!helpers.isEmpty()) {
-                TextView helpersTitle = new TextView(this);
-                helpersTitle.setText("Помощники");
-                helpersTitle.setTextSize(12);
-                helpersTitle.setTypeface(Typeface.DEFAULT_BOLD);
-                helpersTitle.setTextColor(ThemeManager.color(this, R.color.primary));
-                helpersTitle.setPadding(0, dp(6), 0, dp(1));
-                content.addView(helpersTitle);
-                int limit = expanded ? Math.min(10, helpers.size()) : Math.min(2, helpers.size());
-                for (int i = 0; i < limit; i++) {
-                    AgentRunStore.Run child = helpers.get(i);
-                    LinearLayout helperRow = new LinearLayout(this);
-                    helperRow.setOrientation(LinearLayout.HORIZONTAL);
-                    helperRow.setGravity(Gravity.CENTER_VERTICAL);
-                    TextView item = new TextView(this);
-                    String goal = child.goal == null ? "" : child.goal;
-                    if (goal.length() > 120) goal = goal.substring(0, 120) + "…";
-                    item.setText("↳ " + (child.mode == null ? "explore" : child.mode)
-                            + " · " + agentStatusLabel(child.status)
-                            + (child.costUsd > 0 ? " · ≈ " + formatCost(child.costUsd) : "")
-                            + (goal.isEmpty() ? "" : " · " + goal));
-                    item.setTextSize(11);
-                    item.setTextColor(ThemeManager.color(this, child.isActive()
-                            ? R.color.primary : R.color.text_muted));
-                    item.setMaxLines(2);
-                    item.setPadding(0, dp(1), 0, dp(1));
-                    helperRow.addView(item, new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                    if (!child.isActive()
-                            && AgentRunStore.STATUS_INTERRUPTED.equals(child.status)
-                            && child.resumable) {
-                        MaterialButton resumeChild = smallButton("Продолжить", 0);
-                        resumeChild.setOnClickListener(v -> resumeAgentRun(child));
-                        helperRow.addView(resumeChild);
-                    }
-                    content.addView(helperRow);
-                }
-                if (!expanded && helpers.size() > 2) {
-                    TextView more = new TextView(this);
-                    more.setText("Ещё помощников: " + (helpers.size() - 2));
-                    more.setTextSize(10);
-                    more.setTextColor(ThemeManager.color(this, R.color.text_muted));
-                    content.addView(more);
-                }
-            }
-        }
-
         if (!expanded) {
-            int shown = 0;
-            for (int i = run.events.size() - 1; i >= 0 && shown < 2; i--) {
-                AgentRunStore.Event event = run.events.get(i);
-                if ("plan".equals(event.type) || "assistant".equals(event.type)) continue;
-                addAgentEventLine(content, event, 2, false);
-                shown++;
-            }
-            if (shown == 0) {
-                TextView waiting = new TextView(this);
-                waiting.setText(active ? "Готовлю план…" : "Нет записанных действий.");
-                waiting.setTextSize(11);
-                waiting.setTextColor(ThemeManager.color(this, R.color.text_muted));
-                waiting.setPadding(0, dp(2), 0, 0);
-                content.addView(waiting);
-            }
+            // Compact default: one line with the current (or last) action.
+            TextView action = new TextView(this);
+            action.setText(currentAgentAction(run));
+            action.setTextSize(11);
+            action.setSingleLine(true);
+            action.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            action.setTextColor(ThemeManager.color(this, R.color.text_muted));
+            action.setPadding(0, dp(3), 0, dp(1));
+            action.setOnClickListener(v -> toggleAgentRun(run.id));
+            content.addView(action);
         } else {
+            if (agentRunStore != null) {
+                List<AgentRunStore.Run> helpers = agentRunStore.childrenOf(run.id);
+                if (!helpers.isEmpty()) {
+                    TextView helpersTitle = new TextView(this);
+                    helpersTitle.setText("Помощники");
+                    helpersTitle.setTextSize(12);
+                    helpersTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    helpersTitle.setTextColor(ThemeManager.color(this, R.color.primary));
+                    helpersTitle.setPadding(0, dp(6), 0, dp(1));
+                    content.addView(helpersTitle);
+                    int limit = Math.min(10, helpers.size());
+                    for (int i = 0; i < limit; i++) {
+                        AgentRunStore.Run child = helpers.get(i);
+                        LinearLayout helperRow = new LinearLayout(this);
+                        helperRow.setOrientation(LinearLayout.HORIZONTAL);
+                        helperRow.setGravity(Gravity.CENTER_VERTICAL);
+                        TextView item = new TextView(this);
+                        String goal = child.goal == null ? "" : child.goal;
+                        if (goal.length() > 120) goal = goal.substring(0, 120) + "…";
+                        item.setText("↳ " + (child.mode == null ? "explore" : child.mode)
+                                + " · " + agentStatusLabel(child.status)
+                                + (child.costUsd > 0 ? " · ≈ " + formatCost(child.costUsd) : "")
+                                + (goal.isEmpty() ? "" : " · " + goal));
+                        item.setTextSize(11);
+                        item.setTextColor(ThemeManager.color(this, child.isActive()
+                                ? R.color.primary : R.color.text_muted));
+                        item.setMaxLines(2);
+                        item.setPadding(0, dp(1), 0, dp(1));
+                        helperRow.addView(item, new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        if (!child.isActive()
+                                && AgentRunStore.STATUS_INTERRUPTED.equals(child.status)
+                                && child.resumable) {
+                            MaterialButton resumeChild = smallButton("Продолжить", 0);
+                            resumeChild.setOnClickListener(v -> resumeAgentRun(child));
+                            helperRow.addView(resumeChild);
+                        }
+                        content.addView(helperRow);
+                    }
+                    if (helpers.size() > limit) {
+                        TextView more = new TextView(this);
+                        more.setText("Ещё помощников: " + (helpers.size() - limit));
+                        more.setTextSize(10);
+                        more.setTextColor(ThemeManager.color(this, R.color.text_muted));
+                        content.addView(more);
+                    }
+                }
+            }
+
             if (!run.goal.isEmpty()) {
                 TextView goal = new TextView(this);
                 goal.setText("Цель: " + run.goal);
                 goal.setTextSize(12);
                 goal.setTextColor(ThemeManager.color(this, R.color.text_muted));
                 goal.setMaxLines(4);
-                goal.setPadding(0, dp(3), 0, 0);
+                goal.setPadding(0, dp(4), 0, 0);
                 content.addView(goal);
             }
             if (!run.plan.isEmpty()) {
@@ -2077,120 +2115,136 @@ public class MainActivity extends AppCompatActivity
                 empty.setPadding(0, dp(2), 0, 0);
                 content.addView(empty);
             }
-        }
 
-        if (expanded && agentRunStore != null) {
-            List<AgentRunStore.ToolCall> calls = agentRunStore.toolCalls(run.id);
-            if (!calls.isEmpty()) {
-                TextView toolsTitle = new TextView(this);
-                toolsTitle.setText("Инструменты");
-                toolsTitle.setTextSize(12);
-                toolsTitle.setTypeface(Typeface.DEFAULT_BOLD);
-                toolsTitle.setTextColor(ThemeManager.color(this, R.color.primary));
-                toolsTitle.setPadding(0, dp(8), 0, dp(2));
-                content.addView(toolsTitle);
-                int from = Math.max(0, calls.size() - 12);
-                for (int i = from; i < calls.size(); i++) {
-                    AgentRunStore.ToolCall call = calls.get(i);
-                    TextView item = new TextView(this);
-                    StringBuilder line = new StringBuilder("• ").append(call.name)
-                            .append(" · ").append(toolStatusLabel(call.status));
-                    if (call.finishedAt > call.startedAt && call.startedAt > 0) {
-                        line.append(" · ")
-                                .append(String.format(Locale.getDefault(), "%.1f с",
-                                        (call.finishedAt - call.startedAt) / 1000.0));
+            if (agentRunStore != null) {
+                List<AgentRunStore.ToolCall> calls = agentRunStore.toolCalls(run.id);
+                if (!calls.isEmpty()) {
+                    TextView toolsTitle = new TextView(this);
+                    toolsTitle.setText("Инструменты");
+                    toolsTitle.setTextSize(12);
+                    toolsTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    toolsTitle.setTextColor(ThemeManager.color(this, R.color.primary));
+                    toolsTitle.setPadding(0, dp(8), 0, dp(2));
+                    content.addView(toolsTitle);
+                    int from = Math.max(0, calls.size() - 12);
+                    for (int i = from; i < calls.size(); i++) {
+                        AgentRunStore.ToolCall call = calls.get(i);
+                        TextView item = new TextView(this);
+                        StringBuilder line = new StringBuilder("• ").append(call.name)
+                                .append(" · ").append(toolStatusLabel(call.status));
+                        if (call.finishedAt > call.startedAt && call.startedAt > 0) {
+                            line.append(" · ")
+                                    .append(String.format(Locale.getDefault(), "%.1f с",
+                                            (call.finishedAt - call.startedAt) / 1000.0));
+                        }
+                        item.setText(line.toString());
+                        item.setTextSize(11);
+                        item.setTextColor(ThemeManager.color(this,
+                                "ok".equals(call.status) ? R.color.text_muted : R.color.error));
+                        item.setPadding(0, dp(1), 0, dp(1));
+                        content.addView(item);
                     }
-                    item.setText(line.toString());
+                }
+            }
+
+            if (!run.artifacts.isEmpty()) {
+                TextView filesTitle = new TextView(this);
+                filesTitle.setText("Файлы");
+                filesTitle.setTextSize(12);
+                filesTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                filesTitle.setTextColor(ThemeManager.color(this, R.color.primary));
+                filesTitle.setPadding(0, dp(8), 0, dp(1));
+                content.addView(filesTitle);
+                for (int i = run.artifacts.size() - 1; i >= 0; i--) {
+                    AgentRunStore.Artifact artifact = run.artifacts.get(i);
+                    TextView item = new TextView(this);
+                    item.setText("📄 " + (artifact.action.isEmpty() ? "файл" : artifact.action)
+                            + ": " + artifact.name);
                     item.setTextSize(11);
-                    item.setTextColor(ThemeManager.color(this,
-                            "ok".equals(call.status) ? R.color.text_muted : R.color.error));
-                    item.setPadding(0, dp(1), 0, dp(1));
+                    item.setTextColor(ThemeManager.color(this, R.color.primary));
+                    item.setMaxLines(2);
+                    item.setPadding(0, dp(2), 0, dp(2));
+                    item.setOnClickListener(v -> openArtifact(artifact.uri, artifact.name));
                     content.addView(item);
                 }
             }
-        }
 
-        if (!run.artifacts.isEmpty()) {
-            TextView filesTitle = new TextView(this);
-            filesTitle.setText("Файлы");
-            filesTitle.setTextSize(12);
-            filesTitle.setTypeface(Typeface.DEFAULT_BOLD);
-            filesTitle.setTextColor(ThemeManager.color(this, R.color.primary));
-            filesTitle.setPadding(0, dp(8), 0, dp(1));
-            content.addView(filesTitle);
-            int limit = expanded ? Math.min(30, run.artifacts.size())
-                    : Math.min(2, run.artifacts.size());
-            for (int i = run.artifacts.size() - 1; i >= 0 && limit > 0; i--, limit--) {
-                AgentRunStore.Artifact artifact = run.artifacts.get(i);
-                TextView item = new TextView(this);
-                item.setText("📄 " + (artifact.action.isEmpty() ? "файл" : artifact.action)
-                        + ": " + artifact.name);
-                item.setTextSize(11);
-                item.setTextColor(ThemeManager.color(this, R.color.primary));
-                item.setMaxLines(2);
-                item.setPadding(0, dp(2), 0, dp(2));
-                item.setOnClickListener(v -> openArtifact(artifact.uri, artifact.name));
-                content.addView(item);
+            TextView toggle = new TextView(this);
+            toggle.setText("Свернуть");
+            toggle.setTextSize(12);
+            toggle.setTypeface(Typeface.DEFAULT_BOLD);
+            toggle.setTextColor(ThemeManager.color(this, R.color.primary));
+            toggle.setPadding(0, dp(7), 0, 0);
+            toggle.setOnClickListener(v -> toggleAgentRun(run.id));
+            content.addView(toggle);
+
+            if (active) {
+                MaterialButton stop = smallButton("Остановить агента", R.drawable.ic_close);
+                LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                stopLp.topMargin = dp(7);
+                stop.setOnClickListener(v -> {
+                    agentCancelFlag.set(true);
+                    AgentRuntime.cancel();
+                    agentRunStore.addEvent(run, "status", "Останавливаю…");
+                    stop.setEnabled(false);
+                    stop.setText("Останавливаю…");
+                    setStatus("Останавливаю агента...");
+                    refreshAgentRunUi(run);
+                });
+                content.addView(stop, stopLp);
+            } else if (!run.goal.isEmpty()
+                    && AgentRunStore.STATUS_INTERRUPTED.equals(run.status)
+                    && run.resumable) {
+                MaterialButton resume = smallButton("Продолжить", 0);
+                LinearLayout.LayoutParams resumeLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                resumeLp.topMargin = dp(7);
+                resume.setOnClickListener(v -> resumeAgentRun(run));
+                content.addView(resume, resumeLp);
+            } else if (!run.goal.isEmpty()
+                    && (AgentRunStore.STATUS_INTERRUPTED.equals(run.status)
+                    || AgentRunStore.STATUS_FAILED.equals(run.status)
+                    || AgentRunStore.STATUS_CANCELLED.equals(run.status))) {
+                MaterialButton retry = smallButton("Повторить", 0);
+                LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                retryLp.topMargin = dp(7);
+                retry.setOnClickListener(v -> retryAgentRun(run));
+                content.addView(retry, retryLp);
             }
-            if (!expanded && run.artifacts.size() > 2) {
-                TextView more = new TextView(this);
-                more.setText("Ещё файлов: " + (run.artifacts.size() - 2));
-                more.setTextSize(10);
-                more.setTextColor(ThemeManager.color(this, R.color.text_muted));
-                more.setPadding(0, 0, 0, dp(2));
-                content.addView(more);
-            }
-        }
-
-        TextView toggle = new TextView(this);
-        toggle.setText(expanded ? "Свернуть" : "Подробнее");
-        toggle.setTextSize(12);
-        toggle.setTypeface(Typeface.DEFAULT_BOLD);
-        toggle.setTextColor(ThemeManager.color(this, R.color.primary));
-        toggle.setPadding(0, dp(7), 0, 0);
-        toggle.setOnClickListener(v -> toggleAgentRun(run.id));
-        content.addView(toggle);
-
-        if (active) {
-            MaterialButton stop = smallButton("Остановить агента", R.drawable.ic_close);
-            LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            stopLp.topMargin = dp(7);
-            stop.setOnClickListener(v -> {
-                agentCancelFlag.set(true);
-                AgentRuntime.cancel();
-                agentRunStore.addEvent(run, "status", "Останавливаю…");
-                stop.setEnabled(false);
-                stop.setText("Останавливаю…");
-                setStatus("Останавливаю агента...");
-                refreshAgentRunUi(run);
-            });
-            content.addView(stop, stopLp);
-        } else if (!run.goal.isEmpty()
-                && AgentRunStore.STATUS_INTERRUPTED.equals(run.status)
-                && run.resumable) {
-            MaterialButton resume = smallButton("Продолжить", 0);
-            LinearLayout.LayoutParams resumeLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            resumeLp.topMargin = dp(7);
-            resume.setOnClickListener(v -> resumeAgentRun(run));
-            content.addView(resume, resumeLp);
-        } else if (!run.goal.isEmpty()
-                && (AgentRunStore.STATUS_INTERRUPTED.equals(run.status)
-                || AgentRunStore.STATUS_FAILED.equals(run.status)
-                || AgentRunStore.STATUS_CANCELLED.equals(run.status))) {
-            MaterialButton retry = smallButton("Повторить", 0);
-            LinearLayout.LayoutParams retryLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            retryLp.topMargin = dp(7);
-            retry.setOnClickListener(v -> retryAgentRun(run));
-            content.addView(retry, retryLp);
         }
 
         card.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         holder.addView(card, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private String currentAgentAction(AgentRunStore.Run run) {
+        if (run == null) return "";
+        for (int i = run.events.size() - 1; i >= 0; i--) {
+            AgentRunStore.Event event = run.events.get(i);
+            if (event == null) continue;
+            String type = event.type == null ? "" : event.type;
+            if ("plan".equals(type) || "assistant".equals(type)
+                    || "limits".equals(type) || "context".equals(type)) {
+                continue;
+            }
+            String text = event.text == null ? "" : event.text.trim()
+                    .replace('\n', ' ').replaceAll("\\s+", " ");
+            if (text.isEmpty()) continue;
+            if (text.length() > 220) text = text.substring(0, 220) + "…";
+            return agentEventIcon(type) + text;
+        }
+        if (AgentRunStore.STATUS_FAILED.equals(run.status)) {
+            String error = run.error == null ? "" : run.error.trim();
+            return error.isEmpty() ? "Ошибка" : "⚠ " + error;
+        }
+        if (AgentRunStore.STATUS_CANCELLED.equals(run.status)) return "Задача остановлена";
+        if (AgentRunStore.STATUS_INTERRUPTED.equals(run.status)) return "Прервано";
+        if (AgentRunStore.STATUS_DONE.equals(run.status)) return "Готово";
+        return run.isActive() ? agentStatusLabel(run.status) + "…" : agentStatusLabel(run.status);
     }
 
     private void addAgentEventLine(LinearLayout parent, AgentRunStore.Event event,
@@ -2220,6 +2274,7 @@ public class MainActivity extends AppCompatActivity
 
     private void toggleAgentRun(String runId) {
         if (runId == null || runId.isEmpty()) return;
+        if (!ChatDisplayPreferences.showAgentDetails(this)) return;
         if (!expandedAgentRuns.remove(runId)) expandedAgentRuns.add(runId);
         AgentRunStore.Run run = agentRunStore == null ? null : agentRunStore.get(runId);
         if (run != null && runId.equals(activeAgentRunId) && activeAgentHolder != null) {
@@ -2230,6 +2285,7 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void refreshAgentRunUi(AgentRunStore.Run changed) {
+        if (!ChatDisplayPreferences.showAgentDetails(this)) return;
         AgentRunStore.Run active = agentRunStore == null ? null
                 : agentRunStore.get(activeAgentRunId);
         if (active != null && activeAgentHolder != null) {
@@ -2696,11 +2752,24 @@ public class MainActivity extends AppCompatActivity
 
     private void addBubble(String role, String text, String attachmentUri,
                            String attachmentName, String attachmentMime) {
+        View row = buildBubbleRow(role, text, attachmentUri, attachmentName, attachmentMime);
+        if (row == null) return;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (chatContainer != null) {
+            if (chatContainer.getChildCount() == 0) lp.topMargin = dp(4);
+            else lp.topMargin = dp("user".equals(role) ? 12 : 10);
+        }
+        chatContainer.addView(row, lp);
+    }
+
+    private View buildBubbleRow(String role, String text, String attachmentUri,
+                                String attachmentName, String attachmentMime) {
         boolean hasText = text != null && !text.trim().isEmpty();
         boolean hasAttachment = attachmentUri != null && !attachmentUri.isEmpty();
         boolean attachmentLabelOnly = hasAttachment && hasText
                 && text.trim().equals("📎 " + (attachmentName == null ? "" : attachmentName));
-        if (!hasText && !hasAttachment) return;
+        if (!hasText && !hasAttachment) return null;
         boolean user = "user".equals(role);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -2747,10 +2816,7 @@ public class MainActivity extends AppCompatActivity
             column.addView(file, fileLp);
         }
         row.addView(column);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(6);
-        chatContainer.addView(row, lp);
+        return row;
     }
 
     private void openAttachment(String uri, String mime) {

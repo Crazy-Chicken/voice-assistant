@@ -120,6 +120,7 @@ public class SettingsActivity extends AppCompatActivity {
     private SwitchMaterial smartEndpointSwitch;
     private SwitchMaterial micSoundSwitch;
     private SwitchMaterial micVibrationSwitch;
+    private SwitchMaterial showAgentDetailsSwitch;
     private MaterialButton subtitleStyleButton;
     private MaterialButton animationStyleButton;
     private TextView animationStyleSummary;
@@ -3523,6 +3524,22 @@ public class SettingsActivity extends AppCompatActivity {
         }
 
         content.addView(muted("Тема меняет фон, акцент, карточки и системные элементы. Применяется сразу."));
+
+        content.addView(sectionTitle("Чат"));
+        MaterialCardView chatDisplayCard = card();
+        LinearLayout chatDisplayContent = cardContent(chatDisplayCard);
+        showAgentDetailsSwitch = new SwitchMaterial(this);
+        showAgentDetailsSwitch.setText("Показывать подробности агента");
+        showAgentDetailsSwitch.setTextSize(14);
+        showAgentDetailsSwitch.setChecked(
+                ChatDisplayPreferences.showAgentDetails(this));
+        showAgentDetailsSwitch.setOnCheckedChangeListener((buttonView, checked) -> {
+            ChatDisplayPreferences.setShowAgentDetails(this, checked);
+            setStatus("Подробности агента " + (checked ? "включены" : "скрыты"));
+        });
+        chatDisplayContent.addView(showAgentDetailsSwitch);
+        chatDisplayContent.addView(muted("Свёрнутый блок показывает одной строкой текущее действие; нажмите на него, чтобы раскрыть план, действия, инструменты и файлы. Если выключить, блоки выполнения агента в чате скрываются."));
+        content.addView(chatDisplayCard);
 
         content.addView(sectionTitle("Анимация голоса и записи"));
         MaterialCardView animationCard = card();
