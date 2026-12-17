@@ -116,6 +116,7 @@ public class SettingsActivity extends AppCompatActivity {
     private boolean updatingTtsRate;
     private MaterialButton voicePauseButton;
     private LinearLayout voicePauseBlock;
+    private View smartEndpointSection;
     private SwitchMaterial smartEndpointSwitch;
     private SwitchMaterial micSoundSwitch;
     private SwitchMaterial micVibrationSwitch;
@@ -1092,7 +1093,10 @@ public class SettingsActivity extends AppCompatActivity {
         sttContent.addView(muted("GigaAM v3 точнее и ставит пунктуацию, но требует больше памяти и процессора (~215 МБ модели). «Только Vosk» — лёгкий режим для слабых телефонов: быстрее и экономичнее, без загрузки модели GigaAM."));
         content.addView(sttCard);
 
-        content.addView(sectionTitle("Окончание речи"));
+        LinearLayout endpointSection = new LinearLayout(this);
+        endpointSection.setOrientation(LinearLayout.VERTICAL);
+        endpointSection.addView(sectionTitle("Окончание речи"));
+        smartEndpointSection = endpointSection;
         MaterialCardView pauseCard = card();
         LinearLayout pauseContent = cardContent(pauseCard);
         smartEndpointSwitch = new SwitchMaterial(this);
@@ -1114,8 +1118,9 @@ public class SettingsActivity extends AppCompatActivity {
         voicePauseBlock.addView(voicePauseButton);
         voicePauseBlock.addView(muted("Фиксированная пауза используется, когда умное завершение выключено. По умолчанию 8 секунд."));
         pauseContent.addView(voicePauseBlock);
+        endpointSection.addView(pauseCard);
         updateEndpointUi();
-        content.addView(pauseCard);
+        content.addView(endpointSection);
 
         content.addView(sectionTitle("Озвучивание ответов"));
         MaterialCardView ttsCard = card();
@@ -1435,6 +1440,12 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     private void updateEndpointUi() {
+        boolean localActive = SpeechInput.SOURCE_LOCAL.equals(
+                SpeechInput.selectedSource(this))
+                && SpeechInput.localModelsAvailable(this);
+        if (smartEndpointSection != null) {
+            smartEndpointSection.setVisibility(localActive ? View.VISIBLE : View.GONE);
+        }
         boolean smart = smartEndpointSwitch == null
                 ? SpeechInput.smartEndpoint(this) : smartEndpointSwitch.isChecked();
         if (voicePauseBlock != null) {
@@ -5144,6 +5155,7 @@ public class SettingsActivity extends AppCompatActivity {
                         + (localTtsAvailable ? "" : " Локальная нейросеть появится после загрузки моделей."));
             }
         }
+        updateEndpointUi();
     }
 
     private void setStatus(String value) {

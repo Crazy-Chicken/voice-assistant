@@ -446,6 +446,59 @@ public class SettingsUiTest {
         }
     }
 
+    @Test
+    public void smartEndpointSectionOnlyShownForSelectedLocalModels() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        String oldStt = prefs.getString(SpeechInput.PREF_SOURCE, null);
+        try {
+            prefs.edit().putString(SpeechInput.PREF_SOURCE, SpeechInput.SOURCE_ANDROID).commit();
+            try (ActivityScenario<SettingsActivity> scenario =
+                         ActivityScenario.launch(SettingsActivity.class)) {
+                scenario.onActivity(activity -> {
+                    TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                    if (tabs != null && tabs.getTabCount() > 2) tabs.getTabAt(2).select();
+                    try {
+                        java.lang.reflect.Field field = SettingsActivity.class
+                                .getDeclaredField("smartEndpointSection");
+                        field.setAccessible(true);
+                        View section = (View) field.get(activity);
+                        assertNotNull(section);
+                        assertEquals("smart endpoint must be hidden for Android STT",
+                                View.GONE, section.getVisibility());
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+            }
+            boolean localAvailable;
+            prefs.edit().putString(SpeechInput.PREF_SOURCE, SpeechInput.SOURCE_LOCAL).commit();
+            localAvailable = SpeechInput.localModelsAvailable(context);
+            try (ActivityScenario<SettingsActivity> scenario =
+                         ActivityScenario.launch(SettingsActivity.class)) {
+                scenario.onActivity(activity -> {
+                    TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                    if (tabs != null && tabs.getTabCount() > 2) tabs.getTabAt(2).select();
+                    try {
+                        java.lang.reflect.Field field = SettingsActivity.class
+                                .getDeclaredField("smartEndpointSection");
+                        field.setAccessible(true);
+                        View section = (View) field.get(activity);
+                        assertNotNull(section);
+                        assertEquals("smart endpoint visibility should follow local models",
+                                localAvailable ? View.VISIBLE : View.GONE,
+                                section.getVisibility());
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                });
+            }
+        } finally {
+            if (oldStt == null) prefs.edit().remove(SpeechInput.PREF_SOURCE).commit();
+            else prefs.edit().putString(SpeechInput.PREF_SOURCE, oldStt).commit();
+        }
+    }
+
     private static TabLayout findTabs(View view) {
         if (view instanceof TabLayout) return (TabLayout) view;
         if (view instanceof ViewGroup) {
