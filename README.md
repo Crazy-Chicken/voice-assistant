@@ -4,6 +4,9 @@
 локального runtime**: модель вызывается напрямую через OpenAI-совместимый API,
 распознавание и озвучивание по умолчанию выполняет сам телефон — Vosk +
 GigaAM v3 для речи и локальные нейросети Silero TTS v5.6 / Piper для озвучки.
+Тяжёлые офлайн-модели не входят в APK: они скачиваются по кнопке в «Настройки →
+Голос → Офлайн-модели» (с прогрессом, проверкой SHA-256 и удалением в любой
+момент); без них доступны Android-распознавание, Android TTS и провайдер.
 
 Пакет остался `com.opencode.voice`, чтобы сохранить регистрацию ассистента по
 умолчанию и обработчик `VOICE_COMMAND`.
@@ -157,7 +160,7 @@ GigaAM v3 для речи и локальные нейросети Silero TTS v5
 
 ```text
 Android app
-  ├─ VoskSpeechInput (Vosk live + GigaAM final) / CloudSpeechInput (STT)
+  ├─ AndroidSpeechInput / VoskSpeechInput (Vosk live + GigaAM final) / CloudSpeechInput (STT)
   ├─ GigaAsr (GigaAM v3 int8, sherpa-onnx) → файлы, видео, финальная речь
   ├─ AgentEngine → ProviderClient → OpenAI-совместимый провайдер
   ├─ AgentRunStore / PermissionManager (план, события, права)
@@ -165,6 +168,7 @@ Android app
   ├─ McpManager → встроенные инструменты / внешний HTTP MCP
   ├─ ChatStore (локальные сессии)
   ├─ LocalStats (локальная статистика)
+  ├─ ModelDownloadManager + LocalModels → загрузка/проверка/удаление офлайн-моделей
   ├─ LocalTts → SileroTts (ONNX, 48 кГц) / Piper (sherpa-onnx, 22 кГц)
   ├─ TtsManager (Silero / Piper / Android TTS / provider TTS)
   ├─ SyncedTickerView / BlockSubtitleView (субтитры по прогрессу речи)
@@ -176,7 +180,8 @@ OpenCode Go — провайдер по умолчанию; для него со
 `x-opencode-session`. Остальные провайдеры получают только стандартный
 `Authorization: Bearer …`. Ключи API шифруются AES-GCM ключом Android Keystore
 и не хранятся в открытом виде. ПК, Whisper, внешний runtime, bridge и
-Cloudflare-туннель не нужны; Piper-модели и sherpa-onnx встроены в APK.
+Cloudflare-туннель не нужны; нативные библиотеки Vosk/sherpa-onnx/ONNX Runtime
+встроены в APK, а тяжёлые модели скачиваются по запросу в приватную папку.
 
 ## Сборка
 
@@ -199,19 +204,20 @@ Release-сборка и подпись описаны в `android/README.md`.
 
 ## Ограничения
 
-- Локальное распознавание речи работает полностью офлайн: Vosk small
-  `vosk-model-small-ru-0.22` (~91 МБ в распакованном виде) для partial/
-  endpointing и GigaAM v3 CTC int8 (~215 МБ, MIT, хранится в APK тремя
-  частями) для финальной расшифровки, файлов и видео. В лёгком режиме «только
-  Vosk» GigaAM не распаковывается и не загружается. APK с Silero/Piper/GigaAM
-  в debug-сборке занимает ~612 МБ; модели распаковываются в приватную папку
-  приложения при использовании.
-- Локальная нейросетевая озвучка работает офлайн: Silero v5.6 (5 голосов,
-  48 кГц, ONNX-модели ~100 МБ в `assets/silero`) и Piper 1.5 (4 голоса, FP32
-  ~60 МБ каждый в `assets/piper`). Первый синтез Silero после запуска/смены
-  движка загружает ONNX-сессии и строит таблицы iSTFT (~2–4 с в фоне); затем
-  синтез идёт на CPU (ONNX Runtime 1.28.2, общий с sherpa-onnx). APK содержит
-  нативные библиотеки `arm64-v8a`.
+- Локальное распознавание речи работает полностью офлайн после загрузки
+  моделей: Vosk small `vosk-model-small-ru-0.22` (~91 МБ в распакованном виде)
+  для partial/endpointing и GigaAM v3 CTC int8 (~215 МБ, MIT) для финальной
+  расшифровки, файлов и видео. В лёгком режиме «только Vosk» GigaAM не
+  загружается и не удаляется с диска. Модели скачиваются в приватную папку
+  приложения (`files/vosk/model-ru`, `files/asr/gigaam`); без них доступен
+  Android-распознаватель (зависит от системного сервиса) или провайдер.
+- Локальная нейросетевая озвучка работает офлайн после загрузки моделей:
+  Silero v5.6 (5 голосов, 48 кГц, ONNX-модели ~98 МБ) и Piper 1.5 (4 голоса,
+  FP32 ~60 МБ каждый). Первый синтез Silero после запуска/смены движка
+  загружает ONNX-сессии и строит таблицы iSTFT (~2–4 с в фоне); затем синтез
+  идёт на CPU (ONNX Runtime 1.28.2, общий с sherpa-onnx). APK содержит
+  нативные библиотеки `arm64-v8a` и маленькие словари/метаданные (~8 МБ);
+  debug-APK занимает ~89 МБ, релизный — меньше.
 - Провайдерские STT/TTS работают только там, где сервер реализует
   OpenAI-совместимые `/audio/transcriptions` и `/audio/speech`; при ошибке TTS
   приложение откатывается на Android TTS.

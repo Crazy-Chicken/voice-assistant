@@ -14,11 +14,21 @@ Android-приложение `com.opencode.voice` с отображаемым и
 - параметры модели из конфига: `reasoning_effort` (уровни как есть),
   `temperature`, `top_p`, `top_k`; неподдерживаемые скрываются;
 - ключи API шифруются Android Keystore (AES-GCM) и не лежат в открытом виде;
-- системное распознавание Android `SpeechRecognizer` и Android TTS;
-- локальное распознавание речи: Vosk (partial/endpointing) + GigaAM v3 CTC
-  int8 (MIT, пунктуация, финальная расшифровка, файлы/видео) с выбором
-  декодера в настройках («GigaAM v3 + Vosk» или лёгкий режим «только Vosk»
-  для слабых телефонов) и офлайн-озвучка:
+- три источника распознавания в «Настройки → Голос»: Android
+  `SpeechRecognizer` (системное, экономный способ, без загрузки моделей),
+  локальный Vosk + GigaAM v3 и провайдер; Android TTS остаётся источником
+  озвучки;
+- загружаемые офлайн-модели: карточка «Офлайн-модели» на вкладке «Голос»
+  рекомендует скачать модели для улучшенного распознавания и озвучки,
+  показывает прогресс-бар (процент, МБ, файл), позволяет отменить загрузку и
+  удалить скачанные модели в любой момент; после загрузки появляются
+  рекомендуемые опции «Распознавание: Vosk + GigaAM» и «Озвучивание: Silero
+  v5.6»; загрузка с проверкой размера/SHA-256, докачкой и резервными URL;
+- локальное распознавание речи после загрузки моделей: Vosk
+  (partial/endpointing) + GigaAM v3 CTC int8 (MIT, пунктуация, финальная
+  расшифровка, файлы/видео) с выбором декодера в настройках («GigaAM v3 +
+  Vosk» или лёгкий режим «только Vosk» для слабых телефонов; скачанная
+  модель GigaAM при этом сохраняется) и офлайн-озвучка:
   Silero TTS v5.6 на ONNX Runtime (5 голосов 48 кГц: «Ксения», «Ксения-2»,
   «Бая», «Айдар», «Евгений», умная нормализация текста и ударения) + старые
   голоса Piper 1.5 FP32 («Ирина», «Денис», «Дмитрий», «Руслан»); Android TTS
@@ -93,13 +103,18 @@ APK: `app/build/outputs/apk/debug/app-debug.apk`.
 
 В `app/libs` лежат `sherpa-onnx-2.0.4.aar` (без встроенной `libonnxruntime.so`),
 `onnxruntime-android-1.28.2.aar` (общая ORT 1.28.2 для sherpa-onnx и Silero) и
-`piper-phonemize-1.6.1.aar`. Русские Piper-модели — в
-`app/src/main/assets/piper`, Silero v5.6 ONNX-модели и словари — в
-`app/src/main/assets/silero`, GigaAM v3 CTC int8 — в
-`app/src/main/assets/asr/gigaam` (модель разбита на три части <100 МБ для
-GitHub; в лёгком режиме «только Vosk» не извлекается). Сборка ограничена
-`arm64-v8a`; модели Vosk, GigaAM, Piper, Silero и espeak-ng извлекаются в
-приватную папку приложения при первом использовании. Debug-APK ~612 МБ.
+`piper-phonemize-1.6.1.aar`. Тяжёлые модели в APK не входят: в
+`app/src/main/assets` остались только маленькие словари/токены/метаданные
+(~8 МБ): `piper/<голос>/{tokens.txt,model.onnx.json,MODEL_CARD}`,
+`asr/gigaam/{tokens.txt,LICENSE}`, `silero/{meta.json,ngrams.bin,stress_dict.txt,yo_dict.txt}`
+и README-атрибуция. Модели скачиваются из `ModelCatalog`/`ModelDownloadManager`
+(проверка размера и SHA-256, докачка Range, fallback URL):
+Vosk zip → `files/vosk/model-ru` (распаковка), GigaAM ONNX →
+`files/asr/gigaam`, Silero ONNX (RuOnix GitHub Release) →
+`files/silero/v5_6`, Piper ONNX (HuggingFace) → `files/piper/<голос>` с
+добавлением 128-байтных метаданных sherpa-onnx. Сборка ограничена
+`arm64-v8a`; espeak-ng-data извлекается из AAR. Debug-APK ~89 МБ (было ~612 МБ
+со встроенными моделями).
 
 ## Release-подпись
 
@@ -144,7 +159,8 @@ adb shell pm grant com.opencode.voice android.permission.ACCESS_FINE_LOCATION
 
 ```text
 MainActivity / SettingsActivity / VoiceSessionService
-  ├─ SpeechInput.create → VoskSpeechInput (Vosk + GigaAsr) или CloudSpeechInput
+  ├─ SpeechInput.create → AndroidSpeechInput / VoskSpeechInput (Vosk + GigaAsr) / CloudSpeechInput
+  ├─ ModelDownloadManager + LocalModels → скачивание/проверка/удаление моделей в files/
   ├─ SpeechInput.startVoiceNote → голосовые сообщения в чате тем же декодером
   ├─ VoiceWaveRenderer / VoiceWaveRingView → волны сферы и кнопки записи
   ├─ GigaAsr → GigaAM v3 (sherpa-onnx) для финальной речи/файлов/видео
@@ -166,10 +182,12 @@ MainActivity / SettingsActivity / VoiceSessionService
 
 ## Ограничения
 
-- Android-распознавание зависит от системного сервиса Android/Google; офлайн-режим
-  требует установленного офлайн-пакета.
-- OpenCode Go не предоставляет STT/TTS-модели; для него используются Android
-  `SpeechRecognizer` и Android TTS.
+- Android-распознавание (выбираемый экономный источник) зависит от системного
+  сервиса Android/Google; офлайн-режим Vosk + GigaAM, Silero и Piper требует
+  скачать модели в «Настройки → Голос → Офлайн-модели».
+- OpenCode Go не предоставляет STT/TTS-модели; для него используются
+  выбранный Android `SpeechRecognizer` или локальные модели, а для озвучки —
+  локальные модели или Android TTS.
 - Провайдерские STT/TTS требуют поддержки `/audio/transcriptions` и
   `/audio/speech`; иначе приложение использует Android.
 - Локальные stdio-MCP на телефоне не запускаются; только HTTP MCP.

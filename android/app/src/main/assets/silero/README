@@ -16,5 +16,10 @@ Supporting dictionaries:
 - stress_dict.txt: Russian stress corrections (AOT/Wiktionary based) from RuVoice/RuOnix.
 - yo_dict.txt: eyo-kernel safe dictionary (MIT, Denis Seleznev) from RuVoice/RuOnix.
 
+The APK keeps only the small meta/dictionary files above (~8 MB). The five
+ONNX models (~98 MB total) are downloaded on demand from the RuOnix GitHub
+Release v1.1.4-ruonix.1 (with size/SHA-256 checks) into app-private storage
+files/silero/v5_6/ together with copies of these dictionaries.
+
 Voices: xenia, kseniya, baya (female), aidar, eugene (male). Sample rate: 48 kHz.
 The model is used locally on the device; the app remains offline for this TTS engine.

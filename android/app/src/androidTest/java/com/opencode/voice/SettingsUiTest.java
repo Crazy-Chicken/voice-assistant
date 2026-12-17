@@ -14,6 +14,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
@@ -25,6 +26,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.TextView;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -79,6 +81,7 @@ public class SettingsUiTest {
     @Test
     public void voiceTabShowsLocalNeuralTtsAndVoice() {
         Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Offline models must be downloaded", LocalModels.isAllInstalled(context));
         SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
         String oldSource = prefs.getString("ttsSource", null);
         String oldVoice = prefs.getString(LocalTts.PREF_VOICE, null);
@@ -130,6 +133,8 @@ public class SettingsUiTest {
     @Test
     public void localDecoderCanBeSwitchedToLightweightVosk() {
         Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Vosk and GigaAM models must be downloaded",
+                LocalModels.isVoskInstalled(context) && LocalModels.isGigaAmInstalled(context));
         SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
         String oldDecoder = prefs.getString(SpeechInput.PREF_LOCAL_DECODER, null);
         prefs.edit().putString(SpeechInput.PREF_LOCAL_DECODER,
@@ -278,6 +283,166 @@ public class SettingsUiTest {
             onView(withText(containsString("Геолокация:"))).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("Фото, видео и аудио")).perform(scrollTo()).check(matches(isDisplayed()));
             onView(withText("Уведомления")).perform(scrollTo()).check(matches(isDisplayed()));
+        }
+    }
+
+    @Test
+    public void offlineModelCardAndAndroidSttOptionVisible() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        String oldStt = prefs.getString(SpeechInput.PREF_SOURCE, null);
+        String oldTts = prefs.getString("ttsSource", null);
+        prefs.edit()
+                .putString(SpeechInput.PREF_SOURCE, SpeechInput.SOURCE_ANDROID)
+                .putString("ttsSource", TtsManager.SOURCE_ANDROID)
+                .commit();
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 2) tabs.getTabAt(2).select();
+            });
+            onView(withText("Офлайн-модели")).perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Распознавание: Android (системное)"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Озвучивание: Android TTS"))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            scenario.onActivity(activity -> {
+                try {
+                    java.lang.reflect.Field statusField = SettingsActivity.class
+                            .getDeclaredField("modelsStatusText");
+                    statusField.setAccessible(true);
+                    TextView status = (TextView) statusField.get(activity);
+                    assertNotNull(status);
+                    String text = status.getText().toString();
+                    assertTrue("model status should describe download state: " + text,
+                            text.contains("Модели загружены")
+                                    || text.contains("Модели не загружены")
+                                    || text.contains("частично")
+                                    || text.contains("Не удалось загрузить"));
+                    java.lang.reflect.Field routeField = SettingsActivity.class
+                            .getDeclaredField("speechRouteText");
+                    routeField.setAccessible(true);
+                    TextView route = (TextView) routeField.get(activity);
+                    assertNotNull(route);
+                    assertTrue(route.getText().toString().contains("экономный способ"));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+        } finally {
+            SharedPreferences.Editor editor = prefs.edit();
+            if (oldStt == null) editor.remove(SpeechInput.PREF_SOURCE);
+            else editor.putString(SpeechInput.PREF_SOURCE, oldStt);
+            if (oldTts == null) editor.remove("ttsSource");
+            else editor.putString("ttsSource", oldTts);
+            editor.commit();
+        }
+    }
+
+    @Test
+    public void androidSttCanBeSelectedFromSourceDialog() {
+        Context context = ApplicationProvider.getApplicationContext();
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        String oldStt = prefs.getString(SpeechInput.PREF_SOURCE, null);
+        String oldProviders = prefs.getString("providersJson", null);
+        String oldActive = prefs.getString("activeProviderId", null);
+        prefs.edit().putString(SpeechInput.PREF_SOURCE, SpeechInput.SOURCE_LOCAL).commit();
+        String selected = SpeechInput.selectedSource(context);
+        String sourceText;
+        if (SpeechInput.SOURCE_ANDROID.equals(selected)) {
+            sourceText = "Распознавание: Android (системное)";
+        } else if (SpeechInput.SOURCE_PROVIDER.equals(selected)) {
+            sourceText = "Распознавание: " + new ProviderStore(context).active().name;
+        } else {
+            sourceText = "Распознавание: " + (SpeechInput.useGigaAm(context)
+                    ? "Локально (Vosk + GigaAM)" : "Локально (Vosk, лёгкий режим)");
+        }
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 2) tabs.getTabAt(2).select();
+            });
+            onView(withText(sourceText)).perform(scrollTo()).perform(click());
+            onView(withText("Источник распознавания")).check(matches(isDisplayed()));
+            onView(withText("Android · системное распознавание (экономный способ)"))
+                    .check(matches(isDisplayed()));
+            onView(withText("Android · системное распознавание (экономный способ)"))
+                    .perform(click());
+            assertEquals(SpeechInput.SOURCE_ANDROID,
+                    prefs.getString(SpeechInput.PREF_SOURCE, ""));
+        } finally {
+            SharedPreferences.Editor editor = prefs.edit();
+            if (oldStt == null) editor.remove(SpeechInput.PREF_SOURCE);
+            else editor.putString(SpeechInput.PREF_SOURCE, oldStt);
+            if (oldProviders == null) editor.remove("providersJson");
+            else editor.putString("providersJson", oldProviders);
+            if (oldActive == null) editor.remove("activeProviderId");
+            else editor.putString("activeProviderId", oldActive);
+            editor.commit();
+        }
+    }
+
+    @Test
+    public void recommendedOptionsAndDeleteAppearAfterDownload() {
+        Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Offline models must be downloaded", LocalModels.isAllInstalled(context));
+        SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
+        String oldStt = prefs.getString(SpeechInput.PREF_SOURCE, null);
+        String oldTts = prefs.getString("ttsSource", null);
+        String oldVoice = prefs.getString(LocalTts.PREF_VOICE, null);
+        String oldDecoder = prefs.getString(SpeechInput.PREF_LOCAL_DECODER, null);
+        String oldProviders = prefs.getString("providersJson", null);
+        String oldActive = prefs.getString("activeProviderId", null);
+        boolean hadMigrationFlag = prefs.contains("sileroDefaultApplied");
+        boolean oldMigrationFlag = prefs.getBoolean("sileroDefaultApplied", false);
+        prefs.edit()
+                .putString(SpeechInput.PREF_SOURCE, SpeechInput.SOURCE_ANDROID)
+                .putString("ttsSource", TtsManager.SOURCE_ANDROID)
+                .putString(LocalTts.PREF_VOICE, "irina")
+                .putBoolean("sileroDefaultApplied", true)
+                .commit();
+        try (ActivityScenario<SettingsActivity> scenario =
+                     ActivityScenario.launch(SettingsActivity.class)) {
+            scenario.onActivity(activity -> {
+                TabLayout tabs = findTabs(activity.getWindow().getDecorView());
+                if (tabs != null && tabs.getTabCount() > 2) tabs.getTabAt(2).select();
+            });
+            onView(withText(containsString("Модели загружены:")))
+                    .perform(scrollTo()).check(matches(isDisplayed()));
+            onView(withText("Распознавание: Vosk + GigaAM"))
+                    .perform(scrollTo()).perform(click());
+            assertEquals(SpeechInput.SOURCE_LOCAL, SpeechInput.selectedSource(context));
+            assertEquals(SpeechInput.LOCAL_DECODER_GIGAAM, SpeechInput.localDecoder(context));
+            onView(withText("Озвучивание: Silero v5.6"))
+                    .perform(scrollTo()).perform(click());
+            assertEquals(TtsManager.SOURCE_LOCAL, prefs.getString("ttsSource", ""));
+            assertEquals(LocalTts.ENGINE_SILERO,
+                    LocalTts.findVoice(prefs.getString(LocalTts.PREF_VOICE, "")).engine);
+            onView(withText("Удалить скачанные модели"))
+                    .perform(scrollTo()).perform(click());
+            onView(withText("Удалить скачанные модели?")).check(matches(isDisplayed()));
+            onView(withText("Отмена")).perform(click());
+            assertTrue("models must remain after cancelling deletion",
+                    LocalModels.isAllInstalled(context));
+        } finally {
+            SharedPreferences.Editor editor = prefs.edit();
+            if (oldStt == null) editor.remove(SpeechInput.PREF_SOURCE);
+            else editor.putString(SpeechInput.PREF_SOURCE, oldStt);
+            if (oldTts == null) editor.remove("ttsSource");
+            else editor.putString("ttsSource", oldTts);
+            if (oldVoice == null) editor.remove(LocalTts.PREF_VOICE);
+            else editor.putString(LocalTts.PREF_VOICE, oldVoice);
+            if (oldDecoder == null) editor.remove(SpeechInput.PREF_LOCAL_DECODER);
+            else editor.putString(SpeechInput.PREF_LOCAL_DECODER, oldDecoder);
+            if (oldProviders == null) editor.remove("providersJson");
+            else editor.putString("providersJson", oldProviders);
+            if (oldActive == null) editor.remove("activeProviderId");
+            else editor.putString("activeProviderId", oldActive);
+            if (hadMigrationFlag) editor.putBoolean("sileroDefaultApplied", oldMigrationFlag);
+            else editor.remove("sileroDefaultApplied");
+            editor.commit();
         }
     }
 

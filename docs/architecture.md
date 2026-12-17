@@ -4,7 +4,8 @@
 
 Всё, кроме inference модели и опциональных STT/TTS провайдера, работает на
 телефоне. Нет runtime на ПК, Whisper, внешнего Piper-runtime,
-Cloudflare-туннеля и PC-скриптов: модели Piper встроены в APK.
+Cloudflare-туннеля и PC-скриптов: нативные библиотеки встроены в APK, а тяжёлые
+офлайн-модели скачиваются по запросу в приватную папку приложения.
 
 ## Поток данных
 
@@ -79,12 +80,20 @@ Cloudflare-туннеля и PC-скриптов: модели Piper встро�
   кнопка перехода в системный выбор помощника. Диалог правила использует
   helper-text и готовые шаблоны (файлы, веб, устройство, MCP), которые
   заполняют action/resource и остаются редактируемыми.
-- `LocalAsr` — встроенный офлайн-ASR на Vosk (`vosk-android` 0.3.75) с русской
-  моделью `vosk-model-small-ru-0.22` в `assets/vosk-model-ru`. Модель один раз
-  извлекается в `files/vosk/model-ru` по uuid-версии, загружается один раз на
-  процесс и общая для микрофона и файлов/видео. В лёгком режиме «только Vosk»
-  (`SpeechInput.localDecoder == vosk`, настройка «Декодер речи») Vosk также
-  обслуживает финальную расшифровку и файлы/видео.
+- `LocalModels` — пути и проверки доступности скачанных моделей
+  (`files/vosk/model-ru`, `files/asr/gigaam`, `files/silero/v5_6`,
+  `files/piper/<голос>`), копирование маленьких ассетов (токены, словари,
+  `meta.json`), удаление всех моделей с предварительной выгрузкой движков.
+- `ModelCatalog`/`ModelDownloadManager` — каталог тяжёлых моделей с размерами,
+  SHA-256 и резервными HTTPS-URL; фоновый загрузчик с докачкой Range,
+  проверкой хеша, распаковкой Vosk zip, добавлением 128-байтных метаданных
+  sherpa-onnx к Piper ONNX, атомарной установкой и прогрессом для UI.
+- `LocalAsr` — офлайн-ASR на Vosk (`vosk-android` 0.3.75) с русской моделью
+  `vosk-model-small-ru-0.22`, скачанной в `files/vosk/model-ru` (zip
+  распаковывается при загрузке, проверяется размер/SHA-256). Модель
+  загружается один раз на процесс и общая для микрофона и файлов/видео. В
+  лёгком режиме «только Vosk» (`SpeechInput.localDecoder == vosk`, настройка
+  «Декодер речи») Vosk также обслуживает финальную расшифровку и файлы/видео.
 - `VoskSpeechInput` — запись 16 кГц моно PCM16 через `AudioRecord`, потоковое
   распознавание Vosk, partial-результаты, RMS, непрерывный диалог, barge-in,
   голосовые сообщения в чате (`startVoiceNote`) и Bluetooth SCO без системного
@@ -99,14 +108,14 @@ Cloudflare-туннеля и PC-скриптов: модели Piper встро�
   Vosk.
 - `GigaAsr` — офлайн-распознавание GigaAM v3 CTC int8 (MIT, пунктуация и
   заглавные буквы) через `OfflineRecognizer` sherpa-onnx. Модель ~215 МБ
-  хранится в `assets/asr/gigaam` тремя частями `part0..2` и собирается при
-  первом запуске в `files/asr/gigaam/model.int8.onnx`; прогревается в фоне
-  после Vosk, только если выбран декодер `gigaam` (по умолчанию). Используется
-  для финальной расшифровки голосовых фраз, файлов и видео (через
+  скачивается в `files/asr/gigaam/model.int8.onnx` (с проверкой размера и
+  SHA-256), `tokens.txt` копируется из assets; прогревается в фоне после
+  Vosk, только если выбран декодер `gigaam` (по умолчанию). Используется для
+  финальной расшифровки голосовых фраз, файлов и видео (через
   `LocalAsr.transcribePcm` с откатом на Vosk), длинные файлы режутся на
   сегменты по тихим участкам. При переключении на лёгкий декодер `vosk`
-  `GigaAsr.disable` выгружает модель и удаляет её распакованную копию, чтобы
-  освободить память и ~215 МБ на слабом телефоне.
+  `GigaAsr.disable` только выгружает модель из памяти; скачанный файл
+  сохраняется для обратного переключения без повторной загрузки.
 - `AudioLevelMeter` — адаптивный шумовой гейт для микрофона: уровень считается
   от RMS с учётом `noiseFloor` (`SmartEndpointDetector`), в тишине равен нулю,
   на речи даёт выразительную волну 0..1.
@@ -115,8 +124,11 @@ Cloudflare-туннеля и PC-скриптов: модели Piper встро�
   законченной фразы, ~2,4 с для фразы, заканчивающейся союзом/предлогом/
   частицей или запятой, ускорение по Vosk endpoint (~0,35–0,9 с) и отмена
   завершения при возобновившейся речи.
-- `AndroidSpeechInput` — legacy-обёртка `SpeechRecognizer` (не используется по
-  умолчанию).
+- `AndroidSpeechInput` — выбираемый экономный источник распознавания на
+  системном `SpeechRecognizer` (варианты в «Настройки → Голос → Источник
+  распознавания»: Android, Vosk + GigaAM, провайдер). Не требует загруженных
+  моделей; поддерживает partial/RMS, голосовые сообщения, barge-in и откат,
+  если локальные модели удалены или провайдер не готов.
 - `CloudSpeechInput` — запись WAV через `AudioRecord`, адаптивное завершение
   речи через `SmartEndpointDetector` и загрузка в `/audio/transcriptions`.
 - `AgentEngine` — цикл model → tools → observations → model с планированием,
@@ -236,22 +248,27 @@ Cloudflare-туннеля и PC-скриптов: модели Piper встро�
   режет ответ на предложения с сохранением исходных индексов символов и
   заменяет markdown-маркеры пробелами без сдвига разметки.
 - `SileroTts` — офлайн-синтез Silero TTS v5.6 на ONNX Runtime 1.28.2 (общая
-  `libonnxruntime.so` с sherpa-onnx): acoustic/dur/pitch/vocoder и
-  `ngram_core.onnx` + `ngrams.bin` из `assets/silero`, извлечение по uuid в
-  `files/silero/v5_6`, кэш таблиц iSTFT `istft_tables.bin`. Модели и словари
-  (`stress_dict.txt`, `yo_dict.txt`) дают 48 кГц голоса с интонацией вопроса/
-  восклицания и ударениями; при смене движка сессии освобождаются.
+  `libonnxruntime.so` с sherpa-onnx): пять ONNX-моделей (`acoustic`,
+  `dur_predictor`, `pitch_predictor`, `vocoder`, `ngram_core`) скачиваются в
+  `files/silero/v5_6`, маленькие `meta.json`/`ngrams.bin`/словари
+  (`stress_dict.txt`, `yo_dict.txt`) остаются в `assets/silero` и копируются
+  рядом; кэш таблиц iSTFT `istft_tables.bin`. Модели и словари дают 48 кГц
+  голоса с интонацией вопроса/восклицания и ударениями; при смене движка
+  сессии освобождаются, при удалении моделей `unload` сбрасывает и словари.
 - `SileroText` — подготовка русского текста для Silero: markdown/URL, числа с
   падежными формами, даты, время, проценты, единицы, латинские слова/
   аббревиатуры, расстановка ударений по акцентору, исключениям и словарям.
 - `Piper`-ветка `LocalTts` — офлайн-синтез на `sherpa-onnx` 2.0.4 и
   `piper-phonemize` 1.6.1: русские Piper 1.5 VITS-модели FP32 (`Ирина`,
-  `Денис`, `Дмитрий`, `Руслан`, 22,05 кГц) в `assets/piper`, извлечение по
-  uuid в `files/piper/<голос>`, espeak-ng-data из `piper-phonemize` в
-  `files/espeak-ng-data`. Параметры синтеза Piper 1.5: `noise_scale=0.5`,
-  `noise_w=0.333`.
+  `Денис`, `Дмитрий`, `Руслан`, 22,05 кГц) скачиваются с HuggingFace в
+  `files/piper/<голос>` (при загрузке к ONNX добавляется 128-байтный блок
+  метаданных sherpa-onnx и проверяется SHA-256), маленькие `tokens.txt`/
+  `model.onnx.json`/`MODEL_CARD` остаются в `assets/piper`; espeak-ng-data из
+  `piper-phonemize` в `files/espeak-ng-data`. Параметры синтеза Piper 1.5:
+  `noise_scale=0.5`, `noise_w=0.333`.
 - `TtsManager` — выбор источника озвучивания (локальный Silero/Piper / Android
-  TTS / provider TTS), конвейер синтеза и воспроизведения предложений через
+  TTS / provider TTS; без скачанных локальных моделей автоматически Android
+  TTS), конвейер синтеза и воспроизведения предложений через
   `AudioTrack` с `USAGE_ASSISTANT`, `MediaPlayer` для provider TTS и
   `TextToSpeech` для Android. Отдаёт прогресс по символам исходного текста
   (`onRangeStart` + таймер для Android, позиция `AudioTrack` для локальной
@@ -293,12 +310,12 @@ Cloudflare-туннеля и PC-скриптов: модели Piper встро�
   активации микрофона и при отмене (`Vibrator`/`VibrationEffect`, настройка
   `micVibrationEnabled` по умолчанию включена, в манифесте `VIBRATE`) и
   опциональный двухтональный сигнал (настройка `micSoundNotification`, по
-  умолчанию выключена): синтезируется PCM в `AudioTrack` — восходящий
-  E5→A5 при старте и нисходящий A5→E5 при отмене. Вызывается из
-  `onReady`/отмены в
-  `VoskSpeechInput`/`CloudSpeechInput`-слушателях `MainActivity` и
-  `VoiceSessionService` (обычное прослушивание, чатовая запись,
-  подтверждения).
+  умолчанию выключена): синтезируется PCM в потоковый `AudioTrack` с
+  `AudioAttributes` (`USAGE_ASSISTANCE_SONIFICATION`) — восходящий E5→A5 при
+  старте и нисходящий A5→E5 при отмене (MODE_STATIC не использовался из-за
+  состояния `STATE_NO_STATIC_DATA` до записи). Вызывается из
+  `onReady`/отмены в слушателях `MainActivity` и `VoiceSessionService`
+  (обычное прослушивание, чатовая запись, подтверждения).
 - `MainActivity` в голосовом режиме держит `WindowManager.LayoutParams.
   FLAG_KEEP_SCREEN_ON`, пока активен процесс: `listening`, `voiceTurn`, `busy`,
   `approvalListening`, `tts.isSpeaking()` или `AgentRuntime.isRunning()`;

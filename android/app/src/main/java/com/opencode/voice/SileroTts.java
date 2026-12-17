@@ -1,7 +1,6 @@
 package com.opencode.voice;
 
 import android.content.Context;
-import android.content.res.AssetManager;
 import android.util.Log;
 
 import ai.onnxruntime.OnnxJavaType;
@@ -40,8 +39,8 @@ import java.util.Set;
 /**
  * Offline Silero TTS v5.6 Russian engine running on ONNX Runtime. It provides
  * five 48 kHz neural voices with sentence intonation and Russian stress
- * prediction. Models are extracted once from assets to app-private storage;
- * heavy ONNX sessions and iSTFT tables are loaded lazily in the background.
+ * prediction. Heavy ONNX models are downloaded on demand into app-private
+ * storage; sessions and iSTFT tables are loaded lazily in the background.
  */
 public final class SileroTts {
     private static final String TAG = "VoiceAssistant";
@@ -50,8 +49,6 @@ public final class SileroTts {
 
     private static final int NFFT = 2400;
     private static final long UNK_ID = 126521L;
-    private static final String ASSET_DIR = "silero";
-    private static final String EXTRACT_DIR = "silero/v5_6";
     private static final String TABLES_FILE = "istft_tables.bin";
 
     private static final Object LOCK = new Object();
@@ -93,6 +90,7 @@ public final class SileroTts {
     public static void warmUp(Context context) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
+        if (!LocalModels.isSileroInstalled(app)) return;
         synchronized (WARMUP_LOCK) {
             if (warmupStarted || sessionsLoaded) return;
             warmupStarted = true;
@@ -123,6 +121,27 @@ public final class SileroTts {
         }
     }
 
+    /** Frees sessions and parsed dictionaries before downloaded models are deleted. */
+    public static void unload() {
+        synchronized (LOCK) {
+            closeSessions();
+            synchronized (WARMUP_LOCK) {
+                warmupStarted = false;
+            }
+            dataLoaded = false;
+            modelsDir = null;
+            symbolToId = null;
+            exceptions = null;
+            speakers = null;
+            typeToId = null;
+            whForms = null;
+            leadingFillers = null;
+            ngrams = null;
+            stressDict = null;
+            yoDict = null;
+        }
+    }
+
     public static LocalTts.Audio synthesize(Context context, String voiceId, String text,
                                             float speed, LocalTts.CancelCheck cancel)
             throws Exception {
@@ -130,6 +149,9 @@ public final class SileroTts {
         if (text == null || text.trim().isEmpty()) throw new Exception("пустой текст");
         if (!isVoice(voiceId)) throw new Exception("неизвестный голос Silero: " + voiceId);
         final Context app = context.getApplicationContext();
+        if (!LocalModels.isSileroInstalled(app)) {
+            throw new Exception("Модели Silero не загружены. Скачайте модели в настройках → Голос.");
+        }
         synchronized (LOCK) {
             ensureLoaded(app);
             checkCancel(cancel);
@@ -779,89 +801,18 @@ public final class SileroTts {
     // ---------------------------------------------------------------- assets
 
     private static File ensureExtracted(Context app) throws IOException {
-        AssetManager assets = app.getAssets();
-        File root = new File(app.getFilesDir(), "silero");
-        if (!root.exists() && !root.mkdirs()) {
-            throw new IOException("не удалось создать папку Silero");
+        if (!LocalModels.isSileroInstalled(app)) {
+            throw new IOException("Модели Silero не загружены. Скачайте модели в настройках → Голос.");
         }
-        File target = new File(root, "v5_6");
-        String expected = readAssetText(assets, ASSET_DIR + "/uuid").trim();
-        if (expected.isEmpty()) expected = "1";
-        if (isComplete(target, expected)) return target;
-        File temp = new File(root, "v5_6.tmp." + System.nanoTime());
-        deleteTree(temp);
-        try {
-            copyAssetTree(assets, ASSET_DIR, temp);
-            if (!isComplete(temp, expected)) {
-                throw new IOException("в APK отсутствуют файлы Silero");
+        LocalModels.ensureSileroAux(app);
+        File dir = LocalModels.sileroDir(app);
+        for (String name : new String[]{
+                "meta.json", "ngrams.bin", "stress_dict.txt", "yo_dict.txt"}) {
+            if (!new File(dir, name).isFile()) {
+                throw new IOException("Не хватает файла " + name + " для Silero");
             }
-            deleteTree(target);
-            if (!temp.renameTo(target)) {
-                throw new IOException("не удалось заменить папку Silero");
-            }
-            return target;
-        } catch (IOException e) {
-            deleteTree(temp);
-            throw e;
-        } catch (Exception e) {
-            deleteTree(temp);
-            throw new IOException(errorText(e));
         }
-    }
-
-    private static boolean isComplete(File dir, String expectedVersion) {
-        if (dir == null || !dir.isDirectory()) return false;
-        try {
-            String version = readText(new File(dir, "uuid")).trim();
-            return expectedVersion.equals(version)
-                    && new File(dir, "meta.json").isFile()
-                    && new File(dir, "acoustic_v5_6_ru.onnx").isFile()
-                    && new File(dir, "vocoder_v5_6_ru.onnx").isFile()
-                    && new File(dir, "ngrams.bin").isFile();
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static void copyAssetTree(AssetManager assets, String assetPath,
-                                      File target) throws IOException {
-        String[] children = assets.list(assetPath);
-        if (children == null || children.length == 0) {
-            File parent = target.getParentFile();
-            if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                throw new IOException("не удалось создать папку " + parent.getName());
-            }
-            try (InputStream in = assets.open(assetPath);
-                 OutputStream out = new FileOutputStream(target)) {
-                byte[] buffer = new byte[64 * 1024];
-                int read;
-                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-            }
-            return;
-        }
-        if (!target.exists() && !target.mkdirs()) {
-            throw new IOException("не удалось создать папку " + target.getName());
-        }
-        for (String child : children) {
-            if (child == null || child.isEmpty()) continue;
-            copyAssetTree(assets, assetPath + "/" + child, new File(target, child));
-        }
-    }
-
-    private static void deleteTree(File file) {
-        if (file == null || !file.exists()) return;
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) for (File child : children) deleteTree(child);
-        }
-        //noinspection ResultOfMethodCallIgnored
-        file.delete();
-    }
-
-    private static String readAssetText(AssetManager assets, String path) throws IOException {
-        try (InputStream in = assets.open(path)) {
-            return readText(in);
-        }
+        return dir;
     }
 
     private static String readText(File file) throws IOException {

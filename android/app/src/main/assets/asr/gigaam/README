@@ -4,7 +4,8 @@ Source: https://huggingface.co/csukuangfj/sherpa-onnx-nemo-ctc-punct-giga-am-v3-
 Upstream: https://github.com/salute-developers/GigaAM
 License: MIT (Copyright (c) 2024 GigaChat Team)
 
-The ONNX model (~215 MB) is stored as three split parts
-(model.int8.onnx.part0..part2) because of Git file-size limits. LocalAsr
-concatenates the parts once into app-private storage files/asr/gigaam/model.int8.onnx
-before loading it via sherpa-onnx OfflineRecognizer (Nemo CTC).
+The APK no longer embeds the ~215 MB ONNX model. The app downloads
+model.int8.onnx on demand into app-private storage files/asr/gigaam/ (with
+size and SHA-256 verification) and uses the small tokens.txt/License files
+from this assets directory. Loading via sherpa-onnx OfflineRecognizer
+(Nemo CTC) is unchanged.

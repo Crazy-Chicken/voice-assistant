@@ -1,7 +1,6 @@
 package com.opencode.voice;
 
 import android.content.Context;
-import android.content.res.AssetManager;
 import android.util.Log;
 
 import com.github.csukuangfj.piper.phonemize.PiperPhonemizeKt;
@@ -13,19 +12,15 @@ import com.k2fsa.sherpa.onnx.OfflineTtsConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
 /**
- * Offline neural speech synthesis powered by sherpa-onnx and bundled Russian
- * Piper VITS voices. Model files are extracted once to app-private storage and
- * loaded on a background thread; espeak-ng data ships inside piper-phonemize.
+ * Offline neural speech synthesis powered by sherpa-onnx and Russian Piper
+ * VITS voices. Heavy model files are downloaded on demand into app-private
+ * storage; espeak-ng data ships inside piper-phonemize.
  */
 public final class LocalTts {
     public static final String PREF_VOICE = "localTtsVoice";
@@ -154,6 +149,7 @@ public final class LocalTts {
         if (context == null) return;
         final Context app = context.getApplicationContext();
         final Voice selected = voiceFromPrefs(app);
+        if (!LocalModels.isLocalVoiceAvailable(app, selected)) return;
         if (ENGINE_SILERO.equals(selected.engine)) {
             synchronized (LOCK) {
                 releaseEngine();
@@ -168,6 +164,7 @@ public final class LocalTts {
         Thread thread = new Thread(() -> {
             try {
                 Voice voice = voiceFromPrefs(app);
+                if (!LocalModels.isLocalVoiceAvailable(app, voice)) return;
                 if (ENGINE_SILERO.equals(voice.engine)) {
                     SileroTts.warmUp(app);
                     return;
@@ -190,6 +187,20 @@ public final class LocalTts {
     }
 
     /**
+     * Releases loaded Piper/Silero engines, e.g. before deleting downloaded
+     * models so a later download can load fresh files.
+     */
+    public static void releaseAll() {
+        synchronized (LOCK) {
+            releaseEngine();
+        }
+        SileroTts.unload();
+        synchronized (WARMUP_LOCK) {
+            warmupStarted = false;
+        }
+    }
+
+    /**
      * Synthesizes text offline. Must be called from a background thread.
      */
     public static Audio synthesize(Context context, String voiceId, String text, float speed,
@@ -200,6 +211,9 @@ public final class LocalTts {
         Voice voice = findVoice(voiceId);
         float safeSpeed = Math.max(0.5f, Math.min(2.0f, speed <= 0f ? 1.0f : speed));
         if (ENGINE_SILERO.equals(voice.engine)) {
+            if (!LocalModels.isSileroInstalled(app)) {
+                throw new Exception("Модели Silero не загружены. Скачайте модели в настройках → Голос.");
+            }
             synchronized (LOCK) {
                 releaseEngine();
             }
@@ -318,103 +332,16 @@ public final class LocalTts {
     }
 
     private static File ensureVoiceExtracted(Context app, Voice voice) throws IOException {
-        AssetManager assets = app.getAssets();
-        File root = new File(app.getFilesDir(), "piper");
-        if (!root.exists() && !root.mkdirs()) {
-            throw new IOException("не удалось создать папку локальной озвучки");
+        if (!LocalModels.isPiperVoiceInstalled(app, voice.id)) {
+            throw new IOException("Модель голоса " + voice.label + " не загружена. "
+                    + "Скачайте модели в настройках → Голос.");
         }
-        File target = new File(root, voice.id);
-        String expectedVersion = readAssetText(assets, voice.assetDir + "/uuid").trim();
-        if (expectedVersion.isEmpty()) expectedVersion = "1";
-        if (isComplete(target, expectedVersion)) return target;
-
-        File temp = new File(root, voice.id + ".tmp." + System.nanoTime());
-        deleteTree(temp);
-        try {
-            copyAssetTree(assets, voice.assetDir, temp);
-            if (!isComplete(temp, expectedVersion)) {
-                throw new IOException("в APK отсутствуют файлы модели " + voice.label);
-            }
-            deleteTree(target);
-            if (!temp.renameTo(target)) {
-                throw new IOException("не удалось заменить папку модели " + voice.label);
-            }
-            return target;
-        } catch (IOException e) {
-            deleteTree(temp);
-            throw e;
-        } catch (Exception e) {
-            deleteTree(temp);
-            throw new IOException(errorText(e));
+        LocalModels.ensurePiperAux(app, voice.id);
+        File dir = LocalModels.piperDir(app, voice.id);
+        if (!new File(dir, "tokens.txt").isFile()) {
+            throw new IOException("Не найден словарь tokens.txt для голоса " + voice.label);
         }
-    }
-
-    private static boolean isComplete(File dir, String expectedVersion) {
-        if (dir == null || !dir.isDirectory()) return false;
-        try {
-            String version = readFileText(new File(dir, "uuid")).trim();
-            return expectedVersion.equals(version)
-                    && new File(dir, "model.onnx").isFile()
-                    && new File(dir, "tokens.txt").isFile();
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static void copyAssetTree(AssetManager assets, String assetPath,
-                                      File target) throws IOException {
-        String[] children = assets.list(assetPath);
-        if (children == null || children.length == 0) {
-            File parent = target.getParentFile();
-            if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                throw new IOException("не удалось создать папку " + parent.getName());
-            }
-            try (InputStream in = assets.open(assetPath);
-                 OutputStream out = new FileOutputStream(target)) {
-                byte[] buffer = new byte[64 * 1024];
-                int read;
-                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-            }
-            return;
-        }
-        if (!target.exists() && !target.mkdirs()) {
-            throw new IOException("не удалось создать папку " + target.getName());
-        }
-        for (String child : children) {
-            if (child == null || child.isEmpty()) continue;
-            copyAssetTree(assets, assetPath + "/" + child, new File(target, child));
-        }
-    }
-
-    private static void deleteTree(File file) {
-        if (file == null || !file.exists()) return;
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) {
-                for (File child : children) deleteTree(child);
-            }
-        }
-        //noinspection ResultOfMethodCallIgnored
-        file.delete();
-    }
-
-    private static String readAssetText(AssetManager assets, String path) throws IOException {
-        try (InputStream in = assets.open(path)) {
-            return readText(in);
-        }
-    }
-
-    private static String readFileText(File file) throws IOException {
-        try (InputStream in = new FileInputStream(file)) {
-            return readText(in);
-        }
-    }
-
-    private static String readText(InputStream in) throws IOException {
-        byte[] buffer = new byte[256];
-        int read = in.read(buffer);
-        if (read <= 0) return "";
-        return new String(buffer, 0, read, java.nio.charset.StandardCharsets.UTF_8);
+        return dir;
     }
 
     static String errorText(Throwable error) {

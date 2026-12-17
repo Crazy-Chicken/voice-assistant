@@ -1,7 +1,6 @@
 package com.opencode.voice;
 
 import android.content.Context;
-import android.content.res.AssetManager;
 import android.util.Log;
 
 import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig;
@@ -10,16 +9,12 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig;
 import com.k2fsa.sherpa.onnx.OfflineRecognizerResult;
 import com.k2fsa.sherpa.onnx.OfflineStream;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -32,12 +27,6 @@ import java.util.List;
 public final class GigaAsr {
     private static final String TAG = "VoiceAssistant";
     public static final int SAMPLE_RATE = 16_000;
-    private static final String ASSET_DIR = "asr/gigaam";
-    private static final String EXTRACT_DIR = "asr/gigaam";
-    private static final String[] MODEL_PARTS = {
-            "model.int8.onnx.part0", "model.int8.onnx.part1", "model.int8.onnx.part2"
-    };
-    private static final long EXPECTED_MODEL_SIZE = 224_893_661L;
     private static final int MAX_CHUNK_SAMPLES = SAMPLE_RATE * 28;
 
     private static final Object LOCK = new Object();
@@ -52,7 +41,7 @@ public final class GigaAsr {
     public static void warmUp(Context context) {
         if (context == null) return;
         final Context app = context.getApplicationContext();
-        if (!SpeechInput.useGigaAm(app)) return;
+        if (!SpeechInput.useGigaAm(app) || !LocalModels.isGigaAmInstalled(app)) return;
         synchronized (WARMUP_LOCK) {
             if (warmupStarted || recognizer != null) return;
             warmupStarted = true;
@@ -90,23 +79,13 @@ public final class GigaAsr {
     }
 
     /**
-     * Frees the loaded GigaAM model and deletes its extracted copy, e.g. when
-     * the user switches to the lightweight Vosk-only decoder on a weak phone.
+     * Frees the loaded GigaAM model when switching to the lightweight
+     * Vosk-only decoder. The downloaded model files are kept so the user can
+     * switch back without downloading them again; deleting models is an
+     * explicit action in settings.
      */
     public static void disable(Context context) {
         release();
-        if (context == null) return;
-        final Context app = context.getApplicationContext();
-        Thread thread = new Thread(() -> {
-            synchronized (LOCK) {
-                // The user may already have switched back to GigaAM.
-                if (SpeechInput.useGigaAm(app)) return;
-                File extracted = new File(new File(app.getFilesDir(), "asr"), "gigaam");
-                deleteTree(extracted);
-            }
-        }, "gigaam-cleanup");
-        thread.setDaemon(true);
-        thread.start();
     }
 
     public static boolean isLoaded() {
@@ -237,7 +216,7 @@ public final class GigaAsr {
     private static OfflineRecognizer ensureLoaded(Context app) throws Exception {
         if (recognizer != null) return recognizer;
         try {
-            File dir = ensureExtracted(app);
+            File dir = ensureModelDir(app);
             modelsDir = dir;
             OfflineRecognizerConfig config = new OfflineRecognizerConfig();
             OfflineNemoEncDecCtcModelConfig nemo = new OfflineNemoEncDecCtcModelConfig();
@@ -258,100 +237,16 @@ public final class GigaAsr {
         }
     }
 
-    private static File ensureExtracted(Context app) throws IOException {
-        AssetManager assets = app.getAssets();
-        File root = new File(app.getFilesDir(), "asr");
-        if (!root.exists() && !root.mkdirs()) {
-            throw new IOException("не удалось создать папку ASR");
+    private static File ensureModelDir(Context app) throws Exception {
+        if (!LocalModels.isGigaAmInstalled(app)) {
+            throw new Exception("Модель GigaAM не загружена. Скачайте модели в настройках → Голос.");
         }
-        File target = new File(root, "gigaam");
-        String expected = readAssetText(assets, ASSET_DIR + "/uuid").trim();
-        if (expected.isEmpty()) expected = "1";
-        if (isComplete(target, expected)) return target;
-
-        File temp = new File(root, "gigaam.tmp." + System.nanoTime());
-        deleteTree(temp);
-        if (!temp.mkdirs()) throw new IOException("не удалось создать временную папку ASR");
-        try {
-            File outFile = new File(temp, "model.int8.onnx");
-            try (OutputStream out = new FileOutputStream(outFile)) {
-                byte[] buffer = new byte[64 * 1024];
-                for (String part : MODEL_PARTS) {
-                    try (InputStream in = assets.open(ASSET_DIR + "/" + part)) {
-                        int read;
-                        while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-                    }
-                }
-            }
-            copyAsset(assets, ASSET_DIR + "/tokens.txt", new File(temp, "tokens.txt"));
-            copyAsset(assets, ASSET_DIR + "/uuid", new File(temp, "uuid"));
-            if (!isComplete(temp, expected)) {
-                throw new IOException("в APK отсутствуют или повреждены файлы GigaAM");
-            }
-            deleteTree(target);
-            if (!temp.renameTo(target)) {
-                throw new IOException("не удалось заменить папку GigaAM");
-            }
-            return target;
-        } catch (IOException e) {
-            deleteTree(temp);
-            throw e;
-        } catch (Exception e) {
-            deleteTree(temp);
-            throw new IOException(errorText(e));
+        LocalModels.ensureGigaAmAux(app);
+        File dir = LocalModels.gigaAmDir(app);
+        if (!new File(dir, "tokens.txt").isFile()) {
+            throw new Exception("Не найден словарь tokens.txt для GigaAM");
         }
-    }
-
-    private static boolean isComplete(File dir, String expectedVersion) {
-        if (dir == null || !dir.isDirectory()) return false;
-        try {
-            String version = readText(new File(dir, "uuid")).trim();
-            File model = new File(dir, "model.int8.onnx");
-            return expectedVersion.equals(version)
-                    && model.isFile() && model.length() == EXPECTED_MODEL_SIZE
-                    && new File(dir, "tokens.txt").isFile();
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static void copyAsset(AssetManager assets, String path, File target) throws IOException {
-        try (InputStream in = assets.open(path);
-             OutputStream out = new FileOutputStream(target)) {
-            byte[] buffer = new byte[64 * 1024];
-            int read;
-            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-        }
-    }
-
-    private static void deleteTree(File file) {
-        if (file == null || !file.exists()) return;
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) for (File child : children) deleteTree(child);
-        }
-        //noinspection ResultOfMethodCallIgnored
-        file.delete();
-    }
-
-    private static String readAssetText(AssetManager assets, String path) throws IOException {
-        try (InputStream in = assets.open(path)) {
-            return readText(in);
-        }
-    }
-
-    private static String readText(File file) throws IOException {
-        try (InputStream in = new FileInputStream(file)) {
-            return readText(in);
-        }
-    }
-
-    private static String readText(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[4096];
-        int read;
-        while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
-        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        return dir;
     }
 
     private static String errorText(Throwable error) {

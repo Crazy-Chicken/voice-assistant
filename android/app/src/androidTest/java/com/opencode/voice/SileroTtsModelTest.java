@@ -1,6 +1,7 @@
 package com.opencode.voice;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assume.assumeTrue;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -22,6 +23,8 @@ public class SileroTtsModelTest {
     @Test
     public void sileroSynthesizesNaturalRussianSpeech() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Silero and Vosk models must be downloaded",
+                LocalModels.isSileroInstalled(context) && LocalModels.isVoskInstalled(context));
         long started = System.currentTimeMillis();
         LocalTts.Audio audio = LocalTts.synthesize(context, "xenia",
                 "Привет! Это проверка новой умной озвучки. Как у тебя дела?", 1.0f, null);

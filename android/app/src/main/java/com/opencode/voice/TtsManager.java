@@ -191,7 +191,9 @@ public class TtsManager {
         this.prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.listener = listener;
         loadPrefs();
-        if (SOURCE_LOCAL.equals(source)) LocalTts.warmUp(this.context);
+        if (SOURCE_LOCAL.equals(source) && LocalModels.isLocalTtsAvailable(this.context)) {
+            LocalTts.warmUp(this.context);
+        }
         init();
     }
 
@@ -208,12 +210,12 @@ public class TtsManager {
 
     private String readSource() {
         String saved = prefs.getString("ttsSource", "");
-        if (SOURCE_LOCAL.equals(saved) || SOURCE_ANDROID.equals(saved)
-                || SOURCE_PROVIDER.equals(saved)) {
-            return saved;
-        }
+        boolean localAvailable = LocalModels.isLocalTtsAvailable(context);
+        if (SOURCE_LOCAL.equals(saved)) return localAvailable ? SOURCE_LOCAL : SOURCE_ANDROID;
+        if (SOURCE_ANDROID.equals(saved) || SOURCE_PROVIDER.equals(saved)) return saved;
         ProviderStore.Provider provider = new ProviderStore(context).active();
-        return provider != null && provider.supportsTts ? SOURCE_PROVIDER : SOURCE_LOCAL;
+        if (provider != null && provider.supportsTts) return SOURCE_PROVIDER;
+        return localAvailable ? SOURCE_LOCAL : SOURCE_ANDROID;
     }
 
     public void refresh() {
@@ -234,7 +236,9 @@ public class TtsManager {
         pitch = savedPitch;
         localVoiceId = savedLocalVoice;
         source = savedSource;
-        if (SOURCE_LOCAL.equals(source)) LocalTts.warmUp(context);
+        if (SOURCE_LOCAL.equals(source) && LocalModels.isLocalTtsAvailable(context)) {
+            LocalTts.warmUp(context);
+        }
         if (recreate) {
             init();
         } else {
@@ -940,9 +944,14 @@ public class TtsManager {
 
     public void selectSource(String value) {
         source = normalizeSource(value);
+        if (SOURCE_LOCAL.equals(source) && !LocalModels.isLocalTtsAvailable(context)) {
+            source = SOURCE_ANDROID;
+        }
         prefs.edit().putString("ttsSource", source).apply();
         if (speaking) stop();
-        if (SOURCE_LOCAL.equals(source)) LocalTts.warmUp(context);
+        if (SOURCE_LOCAL.equals(source) && LocalModels.isLocalTtsAvailable(context)) {
+            LocalTts.warmUp(context);
+        }
         notifyChanged();
     }
 

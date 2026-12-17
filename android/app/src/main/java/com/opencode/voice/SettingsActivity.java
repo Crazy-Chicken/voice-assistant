@@ -139,6 +139,23 @@ public class SettingsActivity extends AppCompatActivity {
     private final List<MainPermissionRow> mainPermissionRows = new ArrayList<>();
     private MaterialButton testVoiceButton;
     private AudioWaveView testVoiceWave;
+    private TextView modelsStatusText;
+    private LinearProgressIndicator modelsProgressBar;
+    private TextView modelsProgressText;
+    private MaterialButton modelsDownloadButton;
+    private MaterialButton modelsCancelButton;
+    private MaterialButton modelsDeleteButton;
+    private LinearLayout modelsRecommendedGroup;
+    private MaterialButton sttRecommendedButton;
+    private MaterialButton ttsRecommendedButton;
+    private boolean modelsDownloadWasRunning;
+    private final ModelDownloadManager.Listener modelDownloadListener = () -> {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            updateModelsUi();
+            updateTtsButtons();
+        });
+    };
     private MaterialButton refreshStatsButton;
     private LinearLayout statsContainer;
     private LinearLayout mcpContainer;
@@ -253,7 +270,9 @@ public class SettingsActivity extends AppCompatActivity {
         updateSelectionButtons();
         applyModelParamsUi(activeProvider());
         refreshModelConfigIfNeeded();
+        ModelDownloadManager.get().addListener(modelDownloadListener);
         updateTtsButtons();
+        updateModelsUi();
         updateRoleStatus();
         updateMainPermissionsUi();
         updateLocationPermissionUi();
@@ -994,7 +1013,61 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void buildVoicePage(FrameLayout container) {
         LinearLayout content = newPage(container);
-        content.addView(muted("Локальное распознавание и озвучка Silero/Piper работают офлайн на моделях внутри APK. Модели провайдерских STT/TTS выбираются из /models по типу transcription/speech, голоса — из конфига модели или встроенного списка; если ничего не найдено, можно ввести вручную."));
+        content.addView(muted("Распознавание и озвучивание работают локально офлайн после загрузки моделей. Без них доступны Android-распознавание (экономный способ), Android TTS и провайдерские STT/TTS. Модели провайдерских STT/TTS выбираются из /models по типу transcription/speech, голоса — из конфига модели или встроенного списка; если ничего не найдено, можно ввести вручную."));
+
+        content.addView(sectionTitle("Офлайн-модели"));
+        MaterialCardView modelsCard = card();
+        LinearLayout modelsContent = cardContent(modelsCard);
+        modelsStatusText = muted("");
+        modelsContent.addView(modelsStatusText);
+        modelsProgressBar = new LinearProgressIndicator(this);
+        modelsProgressBar.setMax(1000);
+        modelsProgressBar.setVisibility(View.GONE);
+        modelsProgressBar.setIndicatorColor(ThemeManager.color(this, R.color.primary));
+        modelsProgressBar.setTrackCornerRadius(dp(4));
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        progressParams.topMargin = dp(6);
+        modelsContent.addView(modelsProgressBar, progressParams);
+        modelsProgressText = muted("");
+        modelsContent.addView(modelsProgressText);
+        modelsDownloadButton = secondaryButton("Скачать модели");
+        modelsDownloadButton.setOnClickListener(v -> {
+            ModelDownloadManager.get().start(this);
+            updateModelsUi();
+            setStatus("Загрузка моделей...");
+        });
+        modelsContent.addView(modelsDownloadButton);
+        modelsCancelButton = secondaryButton("Отменить загрузку");
+        modelsCancelButton.setOnClickListener(v -> {
+            if (ModelDownloadManager.get().isRunning()) {
+                ModelDownloadManager.get().cancel(this);
+                setStatus("Загрузка отменена");
+            }
+            updateModelsUi();
+        });
+        modelsContent.addView(modelsCancelButton);
+        modelsDeleteButton = secondaryButton("Удалить скачанные модели");
+        modelsDeleteButton.setOnClickListener(v -> confirmDeleteModels());
+        modelsContent.addView(modelsDeleteButton);
+        modelsRecommendedGroup = new LinearLayout(this);
+        modelsRecommendedGroup.setOrientation(LinearLayout.VERTICAL);
+        TextView recommendedLabel = new TextView(this);
+        recommendedLabel.setText("Рекомендуемые опции после загрузки моделей:");
+        recommendedLabel.setTextSize(13);
+        recommendedLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        recommendedLabel.setTextColor(ThemeManager.color(this, R.color.text));
+        recommendedLabel.setPadding(0, dp(8), 0, 0);
+        modelsRecommendedGroup.addView(recommendedLabel);
+        sttRecommendedButton = secondaryButton("Распознавание: Vosk + GigaAM");
+        sttRecommendedButton.setOnClickListener(v -> useRecommendedStt());
+        modelsRecommendedGroup.addView(sttRecommendedButton);
+        ttsRecommendedButton = secondaryButton("Озвучивание: Silero v5.6");
+        ttsRecommendedButton.setOnClickListener(v -> useRecommendedTts());
+        modelsRecommendedGroup.addView(ttsRecommendedButton);
+        modelsContent.addView(modelsRecommendedGroup);
+        content.addView(modelsCard);
+        updateModelsUi();
 
         content.addView(sectionTitle("Распознавание речи"));
         MaterialCardView sttCard = card();
@@ -1015,8 +1088,8 @@ public class SettingsActivity extends AppCompatActivity {
 
         speechRouteText = muted("");
         sttContent.addView(speechRouteText);
-        sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или недоступно, работает локальное распознавание: Vosk даёт быстрые частичные результаты и определяет конец фразы, а декодер выбирает финальную расшифровку."));
-        sttContent.addView(muted("GigaAM v3 точнее и ставит пунктуацию, но требует больше памяти и процессора (~215 МБ модели). «Только Vosk» — лёгкий режим для слабых телефонов: быстрее и экономичнее, без загрузки GigaAM."));
+        sttContent.addView(muted("Провайдерское STT использует OpenAI-совместимый /audio/transcriptions. Если оно выключено или недоступно, работает локальное распознавание Vosk + GigaAM (когда модели загружены), иначе — Android-распознавание: Vosk даёт быстрые частичные результаты и определяет конец фразы, а декодер выбирает финальную расшифровку."));
+        sttContent.addView(muted("GigaAM v3 точнее и ставит пунктуацию, но требует больше памяти и процессора (~215 МБ модели). «Только Vosk» — лёгкий режим для слабых телефонов: быстрее и экономичнее, без загрузки модели GigaAM."));
         content.addView(sttCard);
 
         content.addView(sectionTitle("Окончание речи"));
@@ -1111,7 +1184,7 @@ public class SettingsActivity extends AppCompatActivity {
 
         ttsRouteText = muted("");
         ttsContent.addView(ttsRouteText);
-        ttsContent.addView(muted("Локальные нейросети Silero v5.6 и Piper работают офлайн на встроенных русских голосах. Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если выбранный источник недоступен или вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
+        ttsContent.addView(muted("Локальные нейросети Silero v5.6 и Piper работают офлайн на русских голосах после загрузки моделей. Провайдерское TTS использует OpenAI-совместимый /audio/speech. Если выбранный источник недоступен или вернул ошибку, приложение автоматически озвучит ответ через Android TTS."));
         content.addView(ttsCard);
 
         content.addView(sectionTitle("Субтитры голосового режима"));
@@ -1186,6 +1259,175 @@ public class SettingsActivity extends AppCompatActivity {
         updateInputButtons();
     }
 
+    private void updateModelsUi() {
+        if (modelsStatusText == null) return;
+        ModelDownloadManager manager = ModelDownloadManager.get();
+        boolean running = manager.isRunning();
+        boolean installed = LocalModels.isAllInstalled(this);
+        ModelDownloadManager.State state = manager.getState();
+        if (modelsDownloadWasRunning && !running) {
+            if (installed) setStatus("Модели загружены");
+            else if (state == ModelDownloadManager.State.FAILED) {
+                setStatus("Ошибка загрузки моделей");
+            }
+        }
+        modelsDownloadWasRunning = running;
+        if (running) {
+            boolean extracting = state == ModelDownloadManager.State.EXTRACTING;
+            modelsStatusText.setText(extracting ? "Распаковка моделей…" : "Загрузка моделей…");
+            modelsProgressBar.setVisibility(View.VISIBLE);
+            modelsProgressText.setVisibility(View.VISIBLE);
+            long total = manager.getTotalBytes();
+            long done = manager.getProgressBytes();
+            if (extracting) {
+                modelsProgressBar.setProgressCompat(1000, true);
+                modelsProgressText.setText("100% · " + formatMb(total)
+                        + " МБ · распаковка Vosk");
+            } else if (total <= 0L) {
+                modelsProgressBar.setProgressCompat(0, false);
+                modelsProgressText.setText("Подготовка загрузки…");
+            } else {
+                int progress = (int) Math.max(0L, Math.min(1000L, done * 1000L / total));
+                int percent = (int) Math.max(0L, Math.min(100L, done * 100L / total));
+                modelsProgressBar.setProgressCompat(progress, true);
+                String label = manager.getCurrentLabel();
+                modelsProgressText.setText(percent + "% · " + formatMb(done)
+                        + " из " + formatMb(total) + " МБ"
+                        + (label.isEmpty() ? "" : " · " + label));
+            }
+            modelsDownloadButton.setVisibility(View.GONE);
+            modelsCancelButton.setVisibility(View.VISIBLE);
+            modelsDeleteButton.setVisibility(View.GONE);
+            modelsRecommendedGroup.setVisibility(View.GONE);
+            return;
+        }
+        modelsProgressBar.setVisibility(View.GONE);
+        modelsProgressText.setVisibility(View.GONE);
+        modelsCancelButton.setVisibility(View.GONE);
+        boolean failed = state == ModelDownloadManager.State.FAILED;
+        boolean anyFiles = LocalModels.hasAnyModelFiles(this);
+        if (installed) {
+            String status = "Модели загружены: Vosk + GigaAM, Silero v5.6 и Piper (4 голоса).";
+            if (failed) {
+                status += " Не удалось завершить служебные файлы: "
+                        + (manager.getErrorMessage().isEmpty()
+                        ? "неизвестная ошибка" : manager.getErrorMessage()) + ".";
+            }
+            modelsStatusText.setText(status);
+            modelsDownloadButton.setVisibility(failed ? View.VISIBLE : View.GONE);
+            if (failed) modelsDownloadButton.setText("Повторить загрузку");
+            modelsDeleteButton.setVisibility(View.VISIBLE);
+            boolean showStt = LocalModels.isVoskInstalled(this)
+                    && LocalModels.isGigaAmInstalled(this);
+            boolean showTts = LocalModels.isSileroInstalled(this);
+            if (sttRecommendedButton != null) {
+                sttRecommendedButton.setVisibility(showStt ? View.VISIBLE : View.GONE);
+            }
+            if (ttsRecommendedButton != null) {
+                ttsRecommendedButton.setVisibility(showTts ? View.VISIBLE : View.GONE);
+            }
+            if (modelsRecommendedGroup != null) {
+                modelsRecommendedGroup.setVisibility(
+                        (showStt || showTts) ? View.VISIBLE : View.GONE);
+            }
+            return;
+        }
+        if (failed) {
+            modelsStatusText.setText("Не удалось загрузить модели: "
+                    + (manager.getErrorMessage().isEmpty()
+                    ? "неизвестная ошибка" : manager.getErrorMessage())
+                    + ". Загрузку можно повторить — она продолжится с места остановки.");
+        } else if (anyFiles) {
+            modelsStatusText.setText("Модели загружены частично. Скачайте оставшиеся файлы "
+                    + "для офлайн-распознавания Vosk + GigaAM и генерации Silero v5.6.");
+        } else {
+            modelsStatusText.setText("Модели не загружены. Скачайте офлайн-модели для "
+                    + "улучшенного распознавания (Vosk + GigaAM), генерации Silero v5.6 "
+                    + "и голосов Piper.");
+        }
+        modelsDownloadButton.setText((failed || anyFiles ? "Продолжить загрузку" : "Скачать модели")
+                + " (≈ " + formatMb(ModelCatalog.totalDownloadBytes()) + " МБ)");
+        modelsDownloadButton.setVisibility(View.VISIBLE);
+        modelsDeleteButton.setVisibility(anyFiles ? View.VISIBLE : View.GONE);
+        if (modelsRecommendedGroup != null) modelsRecommendedGroup.setVisibility(View.GONE);
+    }
+
+    private static String formatMb(long bytes) {
+        return String.valueOf(Math.max(0L, Math.round(bytes / (1024.0 * 1024.0))));
+    }
+
+    private void confirmDeleteModels() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Удалить скачанные модели?")
+                .setMessage("Будут удалены Vosk, GigaAM, Silero v5.6 и голоса Piper. "
+                        + "Их можно будет скачать снова в любой момент.")
+                .setPositiveButton("Удалить", (dialog, which) -> deleteDownloadedModels())
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    private void deleteDownloadedModels() {
+        if (tts != null && TtsManager.SOURCE_LOCAL.equals(tts.getSource())) {
+            tts.selectSource(TtsManager.SOURCE_ANDROID);
+        } else if (TtsManager.SOURCE_LOCAL.equals(prefs.getString("ttsSource", ""))) {
+            prefs.edit().putString("ttsSource", TtsManager.SOURCE_ANDROID).apply();
+        }
+        if (SpeechInput.SOURCE_LOCAL.equals(prefs.getString(SpeechInput.PREF_SOURCE, ""))) {
+            prefs.edit().putString(SpeechInput.PREF_SOURCE, SpeechInput.SOURCE_ANDROID).apply();
+        }
+        ModelDownloadManager.get().deleteAll(this);
+        if (tts != null) tts.refresh();
+        updateModelsUi();
+        updateInputButtons();
+        updateTtsButtons();
+        setStatus("Скачанные модели удалены");
+    }
+
+    private void useRecommendedStt() {
+        if (!LocalModels.isVoskInstalled(this) || !LocalModels.isGigaAmInstalled(this)) {
+            setStatus("Сначала скачайте модели");
+            return;
+        }
+        ProviderStore.Provider provider = activeProvider();
+        if (provider != null && provider.supportsStt) {
+            provider.supportsStt = false;
+            providerStore.update(provider);
+        }
+        prefs.edit()
+                .putString(SpeechInput.PREF_SOURCE, SpeechInput.SOURCE_LOCAL)
+                .putString(SpeechInput.PREF_LOCAL_DECODER, SpeechInput.LOCAL_DECODER_GIGAAM)
+                .apply();
+        GigaAsr.warmUp(getApplicationContext());
+        updateInputButtons();
+        setStatus("Распознавание: Vosk + GigaAM");
+    }
+
+    private void useRecommendedTts() {
+        if (!LocalModels.isSileroInstalled(this)) {
+            setStatus("Сначала скачайте модели");
+            return;
+        }
+        LocalTts.Voice current = LocalTts.findVoice(
+                prefs.getString(LocalTts.PREF_VOICE, LocalTts.DEFAULT_VOICE));
+        final LocalTts.Voice voice = LocalTts.ENGINE_SILERO.equals(current.engine)
+                ? current : LocalTts.findVoice(LocalTts.DEFAULT_VOICE);
+        ProviderStore.Provider provider = activeProvider();
+        if (provider != null && provider.supportsTts) {
+            provider.supportsTts = false;
+            providerStore.update(provider);
+        }
+        if (tts != null) {
+            tts.selectLocalVoice(voice.id);
+            tts.selectSource(TtsManager.SOURCE_LOCAL);
+        } else {
+            LocalTts.saveVoice(this, voice.id);
+            prefs.edit().putString("ttsSource", TtsManager.SOURCE_LOCAL).apply();
+        }
+        updateInputButtons();
+        updateTtsButtons();
+        setStatus("Озвучивание: Silero v5.6 · " + voice.label);
+    }
+
     private void updateVoicePauseButton() {
         if (voicePauseButton == null) return;
         long seconds = SpeechInput.pauseMs(this) / 1000L;
@@ -1220,6 +1462,10 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     private void showLocalDecoderDialog() {
+        if (!LocalModels.isVoskInstalled(this) || !LocalModels.isGigaAmInstalled(this)) {
+            setStatus("Сначала скачайте модели");
+            return;
+        }
         String[] labels = {
                 "GigaAM v3 + Vosk · высокое качество",
                 "Только Vosk · лёгкий режим для слабых телефонов"
@@ -3908,7 +4154,14 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     private void showLocalTtsVoiceDialog() {
-        final List<LocalTts.Voice> voices = LocalTts.voices();
+        final List<LocalTts.Voice> voices = new ArrayList<>();
+        for (LocalTts.Voice voice : LocalTts.voices()) {
+            if (LocalModels.isLocalVoiceAvailable(this, voice)) voices.add(voice);
+        }
+        if (voices.isEmpty()) {
+            toast("Локальные голоса не загружены");
+            return;
+        }
         final List<String> labels = new ArrayList<>();
         String currentId = tts != null ? tts.getLocalVoiceId() : LocalTts.DEFAULT_VOICE;
         int selected = 0;
@@ -3962,28 +4215,50 @@ public class SettingsActivity extends AppCompatActivity {
 
     private void showSttSourceDialog() {
         ProviderStore.Provider provider = activeProvider();
-        boolean giga = SpeechInput.useGigaAm(this);
-        String[] labels = {
-                giga ? "Локальное распознавание (Vosk + GigaAM)"
-                        : "Локальное распознавание (только Vosk)",
-                provider.name
-        };
-        int selected = provider.supportsStt ? 1 : 0;
+        final List<String> labels = new ArrayList<>();
+        final List<String> values = new ArrayList<>();
+        labels.add("Android · системное распознавание (экономный способ)");
+        values.add(SpeechInput.SOURCE_ANDROID);
+        boolean localAvailable = SpeechInput.localModelsAvailable(this);
+        if (localAvailable) {
+            boolean giga = SpeechInput.useGigaAm(this);
+            labels.add(giga ? "Vosk + GigaAM · офлайн (рекомендуется)"
+                    : "Vosk · офлайн (лёгкий режим)");
+            values.add(SpeechInput.SOURCE_LOCAL);
+        }
+        labels.add(provider.name);
+        values.add(SpeechInput.SOURCE_PROVIDER);
+        String selectedValue = SpeechInput.selectedSource(this);
+        int selected = Math.max(0, values.indexOf(selectedValue));
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Источник распознавания")
-                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
-                    dialog.dismiss();
-                    provider.supportsStt = which == 1;
-                    if (provider.supportsStt
-                            && (provider.sttModel == null || provider.sttModel.trim().isEmpty())) {
-                        String presetModel = ProviderPresets.find(provider.presetId).sttModel;
-                        if (!presetModel.isEmpty()) provider.sttModel = presetModel;
-                    }
-                    providerStore.update(provider);
-                    updateInputButtons();
-                    setStatus("Распознавание: "
-                            + (provider.supportsStt ? provider.name : localRecognitionLabel()));
-                })
+                .setSingleChoiceItems(labels.toArray(new String[0]), selected,
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            String picked = values.get(which);
+                            provider.supportsStt = SpeechInput.SOURCE_PROVIDER.equals(picked);
+                            if (provider.supportsStt
+                                    && (provider.sttModel == null
+                                    || provider.sttModel.trim().isEmpty())) {
+                                String presetModel =
+                                        ProviderPresets.find(provider.presetId).sttModel;
+                                if (!presetModel.isEmpty()) {
+                                    provider.sttModel = presetModel;
+                                }
+                            }
+                            prefs.edit().putString(SpeechInput.PREF_SOURCE, picked).apply();
+                            providerStore.update(provider);
+                            updateInputButtons();
+                            String label;
+                            if (SpeechInput.SOURCE_ANDROID.equals(picked)) {
+                                label = "Android (системное)";
+                            } else if (SpeechInput.SOURCE_LOCAL.equals(picked)) {
+                                label = localRecognitionLabel();
+                            } else {
+                                label = provider.name;
+                            }
+                            setStatus("Распознавание: " + label);
+                        })
                 .setNegativeButton("Отмена", null)
                 .show();
     }
@@ -3991,36 +4266,49 @@ public class SettingsActivity extends AppCompatActivity {
     private void showTtsSourceDialog() {
         ProviderStore.Provider provider = activeProvider();
         String current = currentTtsSource();
-        String[] labels = {"Локальная нейросеть (Silero / Piper, офлайн)", "Android TTS", provider.name};
-        int selected = TtsManager.SOURCE_PROVIDER.equals(current) ? 2
-                : TtsManager.SOURCE_ANDROID.equals(current) ? 1 : 0;
+        final List<String> labels = new ArrayList<>();
+        final List<String> values = new ArrayList<>();
+        if (LocalModels.isLocalTtsAvailable(this)) {
+            labels.add("Локальная нейросеть (Silero v5.6 / Piper, офлайн)");
+            values.add(TtsManager.SOURCE_LOCAL);
+        }
+        labels.add("Android TTS");
+        values.add(TtsManager.SOURCE_ANDROID);
+        labels.add(provider.name);
+        values.add(TtsManager.SOURCE_PROVIDER);
+        int selected = Math.max(0, values.indexOf(current));
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Источник озвучивания")
-                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
-                    dialog.dismiss();
-                    String selectedSource = which == 0 ? TtsManager.SOURCE_LOCAL
-                            : which == 1 ? TtsManager.SOURCE_ANDROID
-                            : TtsManager.SOURCE_PROVIDER;
-                    if (TtsManager.SOURCE_PROVIDER.equals(selectedSource)) {
-                        provider.supportsTts = true;
-                        ProviderPresets.Preset preset = ProviderPresets.find(provider.presetId);
-                        if (provider.ttsModel == null || provider.ttsModel.trim().isEmpty()) {
-                            provider.ttsModel = preset.ttsModel;
-                        }
-                        if (provider.ttsVoice == null || provider.ttsVoice.trim().isEmpty()) {
-                            provider.ttsVoice = preset.ttsVoice;
-                        }
-                    } else {
-                        provider.supportsTts = false;
-                    }
-                    providerStore.update(provider);
-                    if (tts != null) tts.selectSource(selectedSource);
-                    updateInputButtons();
-                    updateTtsButtons();
-                    String label = which == 0 ? "Локальная нейросеть"
-                            : which == 1 ? "Android TTS" : provider.name;
-                    setStatus("Озвучивание: " + label);
-                })
+                .setSingleChoiceItems(labels.toArray(new String[0]), selected,
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            String selectedSource = values.get(which);
+                            if (TtsManager.SOURCE_PROVIDER.equals(selectedSource)) {
+                                provider.supportsTts = true;
+                                ProviderPresets.Preset preset =
+                                        ProviderPresets.find(provider.presetId);
+                                if (provider.ttsModel == null
+                                        || provider.ttsModel.trim().isEmpty()) {
+                                    provider.ttsModel = preset.ttsModel;
+                                }
+                                if (provider.ttsVoice == null
+                                        || provider.ttsVoice.trim().isEmpty()) {
+                                    provider.ttsVoice = preset.ttsVoice;
+                                }
+                            } else {
+                                provider.supportsTts = false;
+                            }
+                            providerStore.update(provider);
+                            if (tts != null) tts.selectSource(selectedSource);
+                            else prefs.edit().putString("ttsSource", selectedSource).apply();
+                            updateInputButtons();
+                            updateTtsButtons();
+                            String label = TtsManager.SOURCE_LOCAL.equals(selectedSource)
+                                    ? "Локальная нейросеть"
+                                    : TtsManager.SOURCE_ANDROID.equals(selectedSource)
+                                    ? "Android TTS" : provider.name;
+                            setStatus("Озвучивание: " + label);
+                        })
                 .setNegativeButton("Отмена", null)
                 .show();
     }
@@ -4736,30 +5024,47 @@ public class SettingsActivity extends AppCompatActivity {
 
     private String currentTtsSource() {
         if (tts != null) return tts.getSource();
+        boolean localAvailable = LocalModels.isLocalTtsAvailable(this);
         String saved = prefs.getString("ttsSource", "");
-        if (TtsManager.SOURCE_ANDROID.equals(saved)
-                || TtsManager.SOURCE_PROVIDER.equals(saved)
-                || TtsManager.SOURCE_LOCAL.equals(saved)) {
-            return saved;
+        if (TtsManager.SOURCE_ANDROID.equals(saved)) return TtsManager.SOURCE_ANDROID;
+        if (TtsManager.SOURCE_PROVIDER.equals(saved)) return TtsManager.SOURCE_PROVIDER;
+        if (TtsManager.SOURCE_LOCAL.equals(saved)) {
+            return localAvailable ? TtsManager.SOURCE_LOCAL : TtsManager.SOURCE_ANDROID;
         }
         ProviderStore.Provider provider = activeProvider();
-        return provider != null && provider.supportsTts
-                ? TtsManager.SOURCE_PROVIDER : TtsManager.SOURCE_LOCAL;
+        if (provider != null && provider.supportsTts) return TtsManager.SOURCE_PROVIDER;
+        return localAvailable ? TtsManager.SOURCE_LOCAL : TtsManager.SOURCE_ANDROID;
     }
 
     private void updateInputButtons() {
         ProviderStore.Provider provider = activeProvider();
-        boolean providerStt = provider.supportsStt;
+        String sttSelected = SpeechInput.selectedSource(this);
+        String sttEffective = SpeechInput.effectiveSource(this);
+        boolean providerStt = SpeechInput.SOURCE_PROVIDER.equals(sttSelected);
+        boolean localAvailable = SpeechInput.localModelsAvailable(this);
+        boolean localFull = LocalModels.isVoskInstalled(this)
+                && LocalModels.isGigaAmInstalled(this);
         String ttsSource = currentTtsSource();
         boolean providerTts = TtsManager.SOURCE_PROVIDER.equals(ttsSource);
         boolean localTts = TtsManager.SOURCE_LOCAL.equals(ttsSource);
         boolean androidTts = TtsManager.SOURCE_ANDROID.equals(ttsSource);
+        boolean localTtsAvailable = LocalModels.isLocalTtsAvailable(this);
 
         if (sttSourceButton != null) {
-            sttSourceButton.setText("Распознавание: "
-                    + (providerStt ? provider.name : localRecognitionLabel()));
+            String sttLabel;
+            if (providerStt) {
+                sttLabel = provider.name;
+            } else if (SpeechInput.SOURCE_ANDROID.equals(sttSelected)) {
+                sttLabel = "Android (системное)";
+            } else {
+                sttLabel = localRecognitionLabel();
+            }
+            sttSourceButton.setText("Распознавание: " + sttLabel);
         }
-        if (localDecoderButton != null) updateLocalDecoderButton();
+        if (localDecoderButton != null) {
+            updateLocalDecoderButton();
+            localDecoderButton.setVisibility(localFull ? View.VISIBLE : View.GONE);
+        }
         if (sttProviderModelButton != null) {
             sttProviderModelButton.setVisibility(providerStt ? View.VISIBLE : View.GONE);
             sttProviderModelButton.setText("Модель STT: "
@@ -4771,12 +5076,18 @@ public class SettingsActivity extends AppCompatActivity {
                 speechRouteText.setText("Источник: " + provider.name + " · " + provider.sttModel
                         + ". Используется OpenAI-совместимый /audio/transcriptions.");
             } else if (providerStt) {
+                String fallback = localAvailable ? localRecognitionSummary()
+                        : "Android · системное распознавание (экономный способ)";
                 speechRouteText.setText("Выбран провайдер " + provider.name
                         + ", но не хватает ключа или модели STT. Сейчас используется "
-                        + localRecognitionSummary() + ".");
+                        + fallback + ".");
+            } else if (SpeechInput.SOURCE_ANDROID.equals(sttEffective)) {
+                speechRouteText.setText("Источник: Android · системное распознавание "
+                        + "(экономный способ) — без загрузки моделей. Качество и "
+                        + "доступность зависят от системного сервиса распознавания речи.");
             } else {
                 speechRouteText.setText("Источник: " + localRecognitionSummary()
-                        + " · встроенные русские модели · работает полностью офлайн.");
+                        + " · локальные русские модели · работает полностью офлайн.");
             }
         }
 
@@ -4823,13 +5134,14 @@ public class SettingsActivity extends AppCompatActivity {
                 String voice = tts != null ? tts.getLocalVoiceLabel()
                         : LocalTts.voices().get(0).displayName();
                 ttsRouteText.setText("Источник: локальная нейросеть · " + voice
-                        + " · встроенная русская модель · работает полностью офлайн. "
+                        + " · локальная русская модель · работает полностью офлайн. "
                         + "При ошибке автоматически используется Android TTS.");
             } else {
                 ttsRouteText.setText("Источник: Android TTS"
                         + (tts != null ? " · " + tts.getEngineLabel()
                         + " · " + tts.getVoiceLabel() : "")
-                        + ". Локальную нейросеть и провайдерское озвучивание можно выбрать выше.");
+                        + ". Локальную нейросеть и провайдерское озвучивание можно выбрать выше."
+                        + (localTtsAvailable ? "" : " Локальная нейросеть появится после загрузки моделей."));
             }
         }
     }
@@ -4864,6 +5176,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        ModelDownloadManager.get().removeListener(modelDownloadListener);
         stopAnimationPreview();
         saveModelParams();
         saveConnection();
@@ -4883,6 +5196,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        ModelDownloadManager.get().removeListener(modelDownloadListener);
         stopAnimationPreview();
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);
         executor.shutdownNow();

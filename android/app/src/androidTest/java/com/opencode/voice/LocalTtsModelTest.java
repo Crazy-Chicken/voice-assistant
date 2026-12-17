@@ -1,6 +1,7 @@
 package com.opencode.voice;
 
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assume.assumeTrue;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -26,6 +27,7 @@ public class LocalTtsModelTest {
     @Test
     public void bundledRussianVoicesSynthesizeOffline() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("All local TTS models must be downloaded", LocalModels.isAllInstalled(context));
         assertTrue(LocalTts.voices().size() >= 9);
         for (LocalTts.Voice voice : LocalTts.voices()) {
             long started = System.currentTimeMillis();

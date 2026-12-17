@@ -3,6 +3,7 @@ package com.opencode.voice;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -88,6 +89,8 @@ public class TtsManagerLocalTest {
     @Test
     public void localSpeechReportsProgressSyncedToAudio() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Local Piper voice must be downloaded",
+                LocalModels.isPiperVoiceInstalled(context, "irina"));
         SharedPreferences prefs = context.getSharedPreferences("opencode_voice", Context.MODE_PRIVATE);
         String oldSource = prefs.getString("ttsSource", null);
         String oldVoice = prefs.getString(LocalTts.PREF_VOICE, null);

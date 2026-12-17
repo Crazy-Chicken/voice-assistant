@@ -1,13 +1,14 @@
 package com.opencode.voice;
 
 import android.content.Context;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
-import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.util.Log;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -102,16 +103,28 @@ public final class VoiceFeedback {
                 int minBuffer = AudioTrack.getMinBufferSize(TONE_RATE,
                         AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
                 int bufferSize = Math.max(Math.max(1024, minBuffer), samples.length * 2);
-                track = new AudioTrack(AudioManager.STREAM_NOTIFICATION, TONE_RATE,
-                        AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                        bufferSize, AudioTrack.MODE_STATIC);
+                AudioAttributes attributes = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                AudioFormat format = new AudioFormat.Builder()
+                        .setSampleRate(TONE_RATE)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build();
+                track = new AudioTrack.Builder()
+                        .setAudioAttributes(attributes)
+                        .setAudioFormat(format)
+                        .setBufferSizeInBytes(bufferSize)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build();
                 if (track.getState() != AudioTrack.STATE_INITIALIZED) return;
-                track.write(samples, 0, samples.length);
                 track.play();
+                track.write(samples, 0, samples.length);
                 Thread.sleep(Math.max(120L,
-                        samples.length * 1000L / TONE_RATE + 35L));
-            } catch (Exception ignored) {
-                // audio route may be unavailable while the mic is active
+                        samples.length * 1000L / TONE_RATE + 60L));
+            } catch (Exception error) {
+                Log.w("VoiceFeedback", "chime failed: " + error);
             } finally {
                 if (track != null) {
                     try {

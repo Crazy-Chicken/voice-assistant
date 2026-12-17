@@ -16,9 +16,9 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Legacy Android SpeechRecognizer wrapper. The bundled local input path now
- * uses VoskSpeechInput with the offline model in APK; this class is retained
- * as a reference implementation of the system recognizer adapter.
+ * Cheap recognition source built on the Android system SpeechRecognizer.
+ * It needs no downloaded models; Vosk+GigaAM is the offline high-quality
+ * option and provider STT is the cloud option.
  */
 public class AndroidSpeechInput implements SpeechInput, RecognitionListener {
     private final Context context;

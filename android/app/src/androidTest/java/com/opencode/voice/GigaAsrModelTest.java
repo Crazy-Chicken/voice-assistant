@@ -1,6 +1,7 @@
 package com.opencode.voice;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assume.assumeTrue;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -28,6 +29,8 @@ public class GigaAsrModelTest {
     @Test
     public void bundledGigaAmRecognizesRussianWithPunctuation() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("GigaAM/Vosk models must be downloaded",
+                LocalModels.isGigaAmInstalled(context) && LocalModels.isVoskInstalled(context));
         Context testContext = InstrumentationRegistry.getInstrumentation().getContext();
         byte[] pcm = readWavPcm(testContext.getAssets().open("gigaam_example.bin"));
         long started = System.currentTimeMillis();
@@ -53,6 +56,7 @@ public class GigaAsrModelTest {
     @Test
     public void lightweightVoskDecoderSkipsGigaAm() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
+        assumeTrue("Vosk model must be downloaded", LocalModels.isVoskInstalled(context));
         Context testContext = InstrumentationRegistry.getInstrumentation().getContext();
         android.content.SharedPreferences prefs = context.getSharedPreferences(
                 "opencode_voice", Context.MODE_PRIVATE);
