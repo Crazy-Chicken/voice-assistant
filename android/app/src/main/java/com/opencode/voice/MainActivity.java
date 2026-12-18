@@ -3082,15 +3082,6 @@ public class MainActivity extends AppCompatActivity
                 ThemeManager.color(this, R.color.outline)));
         card.setPadding(dp(6), dp(6), dp(6), dp(6));
 
-        TextView title = new TextView(this);
-        title.setText("Прикрепить");
-        title.setTextSize(11);
-        title.setLetterSpacing(0.08f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(ThemeManager.color(this, R.color.text_muted));
-        title.setPadding(dp(12), dp(4), dp(12), dp(5));
-        card.addView(title);
-
         final PopupWindow[] holder = new PopupWindow[1];
         addAttachMenuItem(card, holder, R.drawable.ic_attach_media,
                 "Фото и видео", () -> pickFiles(ATTACH_PHOTOS_VIDEOS));
@@ -3153,7 +3144,7 @@ public class MainActivity extends AppCompatActivity
         });
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowLp.topMargin = dp(1);
+        rowLp.topMargin = dp(2);
         parent.addView(row, rowLp);
     }
 
