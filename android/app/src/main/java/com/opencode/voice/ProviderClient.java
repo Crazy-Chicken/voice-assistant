@@ -66,10 +66,48 @@ public final class ProviderClient {
         void onDelta(String text);
     }
 
-    private static class ToolCallBuilder {
+    static class ToolCallBuilder {
         String id = "";
         final StringBuilder name = new StringBuilder();
         final StringBuilder arguments = new StringBuilder();
+    }
+
+    /**
+     * Android's JSONObject.optString returns the literal "null" for JSON null.
+     * Streaming tool_call deltas commonly contain null id/name/arguments fields
+     * (only the first delta carries the tool name), so never treat JSON null as
+     * text.
+     */
+    static String stringValue(JSONObject object, String key) {
+        if (object == null || key == null) return "";
+        Object value = object.opt(key);
+        return value instanceof String ? (String) value : "";
+    }
+
+    static void mergeToolCallDelta(Map<Integer, ToolCallBuilder> toolCalls,
+                                   JSONObject deltaObj) {
+        if (toolCalls == null || deltaObj == null) return;
+        JSONArray toolDeltas = deltaObj.optJSONArray("tool_calls");
+        if (toolDeltas == null) return;
+        for (int i = 0; i < toolDeltas.length(); i++) {
+            JSONObject call = toolDeltas.optJSONObject(i);
+            if (call == null) continue;
+            int index = call.optInt("index", i);
+            ToolCallBuilder builder = toolCalls.get(index);
+            if (builder == null) {
+                builder = new ToolCallBuilder();
+                toolCalls.put(index, builder);
+            }
+            String id = stringValue(call, "id");
+            if (!id.isEmpty()) builder.id = id;
+            Object functionObj = call.opt("function");
+            if (!(functionObj instanceof JSONObject)) continue;
+            JSONObject function = (JSONObject) functionObj;
+            String name = stringValue(function, "name");
+            if (!name.isEmpty()) builder.name.append(name);
+            String arguments = stringValue(function, "arguments");
+            if (!arguments.isEmpty()) builder.arguments.append(arguments);
+        }
     }
 
     /**
@@ -660,28 +698,7 @@ public final class ProviderClient {
                             if (delta != null) delta.onDelta(piece);
                         }
                     }
-                    JSONArray toolDeltas = deltaObj.optJSONArray("tool_calls");
-                    if (toolDeltas != null) {
-                        for (int i = 0; i < toolDeltas.length(); i++) {
-                            JSONObject call = toolDeltas.optJSONObject(i);
-                            if (call == null) continue;
-                            int index = call.optInt("index", i);
-                            ToolCallBuilder builder = toolCalls.get(index);
-                            if (builder == null) {
-                                builder = new ToolCallBuilder();
-                                toolCalls.put(index, builder);
-                            }
-                            String id = call.optString("id", "");
-                            if (!id.isEmpty()) builder.id = id;
-                            JSONObject function = call.optJSONObject("function");
-                            if (function != null) {
-                                String name = function.optString("name", "");
-                                if (!name.isEmpty()) builder.name.append(name);
-                                String arguments = function.optString("arguments", "");
-                                if (!arguments.isEmpty()) builder.arguments.append(arguments);
-                            }
-                        }
-                    }
+                    mergeToolCallDelta(toolCalls, deltaObj);
                 }
             }
 

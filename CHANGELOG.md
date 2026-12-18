@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Исправление ошибок инструментов
+- Исправлено склеивание имени инструмента с `null` при потоковом ответе
+  OpenAI-совместимого провайдера (`device_file_searchnullnull…` → инструмент не
+  найден). Android `JSONObject.optString()` возвращает строку `"null"` для
+  JSON-значения `null`, а провайдер присылает `"name": null` (и `"id": null`) в
+  последующих SSE-дельтах `tool_calls`, где передаются только фрагменты
+  `arguments`. Теперь `ProviderClient` объединяет потоковые дельты через
+  проверку `instanceof String`, игнорируя JSON-null для `id`, `name` и
+  `arguments`; `AgentEngine` так же безопасно читает поля tool call.
+
 ## 0.6.0 — 2026-12-17
 
 ### Чат и подробности агента

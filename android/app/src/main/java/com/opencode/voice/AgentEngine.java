@@ -19,6 +19,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * or the token/time/cost budget is exhausted.
  */
 public final class AgentEngine {
+    private static String stringField(JSONObject object, String key, String fallback) {
+        if (object == null) return fallback;
+        Object value = object.opt(key);
+        return value instanceof String ? (String) value : fallback;
+    }
+
     public interface Listener {
         void onStatus(String text);
 
@@ -379,12 +385,13 @@ public final class AgentEngine {
                 }
                 JSONObject call = result.toolCalls.optJSONObject(i);
                 if (call == null) continue;
-                String id = call.optString("id", "call_" + System.nanoTime());
+                String id = stringField(call, "id", "");
+                if (id.isEmpty()) id = "call_" + System.nanoTime();
                 JSONObject function = call.optJSONObject("function");
                 if (function == null) continue;
-                String name = function.optString("name", "");
+                String name = stringField(function, "name", "");
                 JSONObject args = new JSONObject();
-                String rawArgs = function.optString("arguments", "{}");
+                String rawArgs = stringField(function, "arguments", "{}");
                 try {
                     args = new JSONObject(rawArgs.isEmpty() ? "{}" : rawArgs);
                 } catch (Exception ignored) {
@@ -405,7 +412,7 @@ public final class AgentEngine {
                         for (int k = i + 1; k < result.toolCalls.length(); k++) {
                             JSONObject pending = result.toolCalls.optJSONObject(k);
                             if (pending == null) continue;
-                            String pendingId = pending.optString("id", "");
+                            String pendingId = stringField(pending, "id", "");
                             if (pendingId.isEmpty()) continue;
                             JSONObject pendingResult = new JSONObject();
                             pendingResult.put("role", "tool");
@@ -1510,11 +1517,12 @@ public final class AgentEngine {
                 if (call == null) continue;
                 JSONObject function = call.optJSONObject("function");
                 if (function == null) continue;
-                String name = function.optString("name", "");
-                String id = call.optString("id", "call_" + System.nanoTime());
+                String name = stringField(function, "name", "");
+                String id = stringField(call, "id", "");
+                if (id.isEmpty()) id = "call_" + System.nanoTime();
                 JSONObject args = new JSONObject();
                 try {
-                    String raw = function.optString("arguments", "{}");
+                    String raw = stringField(function, "arguments", "{}");
                     args = new JSONObject(raw.isEmpty() ? "{}" : raw);
                 } catch (Exception ignored) {
                     // tool will report bad args
@@ -1584,7 +1592,7 @@ public final class AgentEngine {
         for (int i = 0; i < tools.length(); i++) {
             JSONObject tool = tools.optJSONObject(i);
             JSONObject function = tool == null ? null : tool.optJSONObject("function");
-            String name = function == null ? "" : function.optString("name", "");
+            String name = function == null ? "" : stringField(function, "name", "");
             if (allowed.contains(name)) filtered.put(tool);
         }
         return filtered;
