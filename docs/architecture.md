@@ -152,6 +152,13 @@ Cloudflare-туннеля и PC-скриптов: нативные библио�
   нескольким listener'ам: постоянному UI и listener'у текущего run.
 - `AgentService` — foreground service `dataSync` для фоновых запусков,
   уведомление, статус и «Стоп».
+- `ChatAttachment`/`PendingAttachment` — вложения сообщений (URI, имя, MIME) и
+  черновики композера; у сообщения может быть несколько вложений. В SQLite
+  (v8) они хранятся в `messages.attachments_json` с обратной совместимостью
+  старых колонок `attachment_uri/name/mime`. Скрепка открывает `PopupMenu`
+  типов файлов, системный выборщик работает с `EXTRA_ALLOW_MULTIPLE`;
+  `MainActivity.buildUserContent` объединяет несколько текстов/документов в
+  общем лимите и добавляет несколько `image_url` частей для изображений.
 - `ChatDisplayPreferences` — настройка «Показывать подробности агента»
   (`showAgentDetails`, вкладка «Вид → Чат», по умолчанию включена);
   `MainActivity.renderChat` группирует карточку выполнения агента с ответом

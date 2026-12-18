@@ -45,13 +45,14 @@ public class AppDatabaseMigrationTest {
         createVersionOneDatabase();
         AppDatabase database = AppDatabase.get(context, databaseName);
         SQLiteDatabase db = database.getWritableDatabase();
-        assertEquals(7, db.getVersion());
+        assertEquals(8, db.getVersion());
         assertTable(db, "grants");
         assertTable(db, "permission_rules");
         assertTable(db, "permission_requests");
         assertTable(db, "question_requests");
         assertTable(db, "tool_calls");
         assertTable(db, "terminal_runs");
+        assertColumn(db, "messages", "attachments_json");
 
         List<ChatStore.Session> sessions = database.loadSessions();
         assertEquals(1, sessions.size());
@@ -133,6 +134,19 @@ public class AppDatabaseMigrationTest {
         try (Cursor cursor = db.rawQuery("SELECT name FROM sqlite_master"
                 + " WHERE type='table' AND name=?", new String[]{name})) {
             assertTrue(name, cursor.moveToFirst());
+        }
+    }
+
+    private void assertColumn(SQLiteDatabase db, String table, String column) {
+        try (Cursor cursor = db.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+            boolean found = false;
+            while (cursor.moveToNext()) {
+                if (column.equals(cursor.getString(cursor.getColumnIndexOrThrow("name")))) {
+                    found = true;
+                    break;
+                }
+            }
+            assertTrue(table + "." + column, found);
         }
     }
 }

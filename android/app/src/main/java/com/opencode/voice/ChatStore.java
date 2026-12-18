@@ -27,6 +27,7 @@ public class ChatStore {
         public String attachmentName = "";
         public String attachmentMime = "";
         public String agentRunId = "";
+        public final ArrayList<ChatAttachment> attachments = new ArrayList<>();
 
         public Message(String role, String content, long createdAt) {
             this.role = role;
@@ -37,9 +38,34 @@ public class ChatStore {
         public Message(String role, String content, long createdAt,
                        String attachmentUri, String attachmentName, String attachmentMime) {
             this(role, content, createdAt);
-            this.attachmentUri = attachmentUri == null ? "" : attachmentUri;
-            this.attachmentName = attachmentName == null ? "" : attachmentName;
-            this.attachmentMime = attachmentMime == null ? "" : attachmentMime;
+            if (attachmentUri != null && !attachmentUri.isEmpty()) {
+                addAttachment(new ChatAttachment(attachmentUri, attachmentName, attachmentMime));
+            }
+        }
+
+        public void addAttachment(ChatAttachment attachment) {
+            if (attachment == null || attachment.uri == null || attachment.uri.isEmpty()) return;
+            attachments.add(attachment);
+            syncLegacyAttachment();
+        }
+
+        public void setAttachments(List<ChatAttachment> items) {
+            attachments.clear();
+            if (items != null) {
+                for (ChatAttachment item : items) {
+                    if (item != null && item.uri != null && !item.uri.isEmpty()) {
+                        attachments.add(item);
+                    }
+                }
+            }
+            syncLegacyAttachment();
+        }
+
+        private void syncLegacyAttachment() {
+            ChatAttachment first = attachments.isEmpty() ? null : attachments.get(0);
+            attachmentUri = first == null ? "" : first.uri;
+            attachmentName = first == null ? "" : first.name;
+            attachmentMime = first == null ? "" : first.mime;
         }
     }
 
@@ -218,10 +244,19 @@ public class ChatStore {
             append(id, role, content);
             return;
         }
+        appendAttachments(id, role, content, Collections.singletonList(attachment));
+    }
+
+    public void appendAttachments(String id, String role, String content,
+                                  List<ChatAttachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) {
+            append(id, role, content);
+            return;
+        }
         Session session = ensure(id);
         id = session.id;
-        Message message = new Message(role, content, System.currentTimeMillis(),
-                attachment.uri, attachment.name, attachment.mime);
+        Message message = new Message(role, content, System.currentTimeMillis());
+        message.setAttachments(attachments);
         session.messages.add(message);
         int count = database.appendMessage(id, message);
         session.messageCount = count > 0 ? count : session.messages.size();
@@ -336,16 +371,20 @@ public class ChatStore {
                     for (int j = 0; j < messages.length(); j++) {
                         JSONObject message = messages.optJSONObject(j);
                         if (message == null) continue;
-                        session.messages.add(new Message(
+                        Message restored = new Message(
                                 message.optString("role", ""),
                                 message.optString("content", ""),
                                 message.optLong("createdAt", 0),
                                 message.optString("attachmentUri", ""),
                                 message.optString("attachmentName", ""),
                                 message.optString("attachmentMime", "")
-                        ));
-                        session.messages.get(session.messages.size() - 1).agentRunId =
-                                message.optString("agentRunId", "");
+                        );
+                        JSONArray attachmentArray = message.optJSONArray("attachments");
+                        if (attachmentArray != null && attachmentArray.length() > 0) {
+                            restored.setAttachments(ChatAttachment.fromJsonArray(attachmentArray));
+                        }
+                        restored.agentRunId = message.optString("agentRunId", "");
+                        session.messages.add(restored);
                     }
                 }
                 sessions.add(session);
@@ -379,6 +418,9 @@ public class ChatStore {
                     item.put("role", message.role);
                     item.put("content", message.content);
                     item.put("createdAt", message.createdAt);
+                    if (!message.attachments.isEmpty()) {
+                        item.put("attachments", ChatAttachment.toJsonArray(message.attachments));
+                    }
                     if (message.attachmentUri != null && !message.attachmentUri.isEmpty()) {
                         item.put("attachmentUri", message.attachmentUri);
                         item.put("attachmentName", message.attachmentName);

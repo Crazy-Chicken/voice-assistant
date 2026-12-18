@@ -2,6 +2,8 @@ package com.opencode.voice;
 
 import android.Manifest;
 import android.app.role.RoleManager;
+import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -45,6 +47,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.PopupMenu;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -83,6 +86,10 @@ public class MainActivity extends AppCompatActivity
         AgentRuntime.UiListener {
     private static final int REQ_AUDIO = 100;
     private static final int REQ_FILE = 200;
+    private static final int ATTACH_PHOTOS_VIDEOS = 1;
+    private static final int ATTACH_DOCUMENTS = 2;
+    private static final int ATTACH_AUDIO = 3;
+    private static final int ATTACH_ALL_FILES = 4;
     private static final long MAX_ATTACHMENT_BYTES = 5L * 1024L * 1024L;
     private static final String PREFS = "opencode_voice";
 
@@ -126,7 +133,8 @@ public class MainActivity extends AppCompatActivity
     private LinearLayout sessionsContainer;
     private LinearLayout inputBar;
     private LinearLayout attachmentBar;
-    private TextView attachmentText;
+    private LinearLayout attachmentChips;
+    private final List<PendingAttachment> pendingAttachments = new ArrayList<>();
     private HorizontalScrollView commandSuggestionsScroll;
     private LinearLayout commandSuggestions;
     private LinearLayout voiceView;
@@ -178,11 +186,6 @@ public class MainActivity extends AppCompatActivity
     private Runnable bargeInStartRunnable;
     private Runnable continuousTimeoutRunnable;
     private String speakingText = "";
-    private byte[] attachmentBytes;
-    private Uri attachmentUri;
-    private String attachmentName = "";
-    private String attachmentMime = "";
-    private long attachmentSize = 0;
     private PowerManager.WakeLock wakeLock;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -657,7 +660,7 @@ public class MainActivity extends AppCompatActivity
         attachmentBar = new LinearLayout(this);
         attachmentBar.setOrientation(LinearLayout.HORIZONTAL);
         attachmentBar.setGravity(Gravity.CENTER_VERTICAL);
-        attachmentBar.setPadding(dp(14), dp(7), dp(6), dp(7));
+        attachmentBar.setPadding(dp(6), dp(6), dp(6), dp(6));
         attachmentBar.setBackground(roundedBg(ThemeManager.color(this, R.color.surface_high), 18, ThemeManager.color(this, R.color.outline)));
         attachmentBar.setVisibility(View.GONE);
         LinearLayout.LayoutParams attachmentBarLp = new LinearLayout.LayoutParams(
@@ -666,24 +669,15 @@ public class MainActivity extends AppCompatActivity
         attachmentBarLp.rightMargin = dp(12);
         attachmentBarLp.topMargin = dp(4);
         mainScreen.addView(attachmentBar, attachmentBarLp);
-
-        attachmentText = new TextView(this);
-        attachmentText.setTextSize(12);
-        attachmentText.setTextColor(ThemeManager.color(this, R.color.text_muted));
-        attachmentText.setMaxLines(1);
-        attachmentText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        attachmentBar.addView(attachmentText, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        ImageButton removeAttachment = new ImageButton(this);
-        removeAttachment.setImageResource(R.drawable.ic_close);
-        removeAttachment.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-        removeAttachment.setBackgroundColor(0x00000000);
-        removeAttachment.setColorFilter(ThemeManager.color(this, R.color.text_muted));
-        removeAttachment.setPadding(dp(8), dp(8), dp(8), dp(8));
-        removeAttachment.setContentDescription("Убрать вложение");
-        removeAttachment.setOnClickListener(v -> clearAttachment());
-        attachmentBar.addView(removeAttachment, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        HorizontalScrollView attachmentScroll = new HorizontalScrollView(this);
+        attachmentScroll.setHorizontalScrollBarEnabled(false);
+        attachmentBar.addView(attachmentScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        attachmentChips = new LinearLayout(this);
+        attachmentChips.setOrientation(LinearLayout.HORIZONTAL);
+        attachmentChips.setGravity(Gravity.CENTER_VERTICAL);
+        attachmentScroll.addView(attachmentChips, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         commandSuggestionsScroll = new HorizontalScrollView(this);
         commandSuggestionsScroll.setHorizontalScrollBarEnabled(false);
@@ -730,7 +724,7 @@ public class MainActivity extends AppCompatActivity
         chatAttachButton.setContentDescription("Прикрепить файл или фото");
         chatAttachButton.setOnClickListener(v -> {
             if (chatRecording || chatStopping) return;
-            pickFile();
+            showAttachMenu();
         });
         chatInputShell.addView(chatAttachButton, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
@@ -1723,7 +1717,8 @@ public class MainActivity extends AppCompatActivity
         voiceView.setVisibility(voiceMode ? View.VISIBLE : View.GONE);
         inputBar.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
         if (attachmentBar != null) {
-            attachmentBar.setVisibility(voiceMode || attachmentBytes == null ? View.GONE : View.VISIBLE);
+            attachmentBar.setVisibility(
+                    voiceMode || pendingAttachments.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (modeButton != null) {
             modeButton.setText(voiceMode ? "Чат" : "Голос");
@@ -1860,8 +1855,7 @@ public class MainActivity extends AppCompatActivity
                         group.addView(runHolder, runLp);
                     }
                     View bubbleRow = buildBubbleRow(message.role, message.content,
-                            message.attachmentUri, message.attachmentName,
-                            message.attachmentMime);
+                            message.attachments);
                     if (bubbleRow != null) {
                         group.addView(bubbleRow, new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1875,9 +1869,7 @@ public class MainActivity extends AppCompatActivity
                         chatContainer.addView(group, groupLp);
                     }
                 } else {
-                    addBubble(message.role, message.content,
-                            message.attachmentUri, message.attachmentName,
-                            message.attachmentMime);
+                    addBubble(message.role, message.content, message.attachments);
                 }
             }
             AgentRunStore.Run latest = showAgentDetails && agentRunStore != null
@@ -2746,13 +2738,8 @@ public class MainActivity extends AppCompatActivity
         });
     }
 
-    private void addBubble(String role, String text) {
-        addBubble(role, text, "", "", "");
-    }
-
-    private void addBubble(String role, String text, String attachmentUri,
-                           String attachmentName, String attachmentMime) {
-        View row = buildBubbleRow(role, text, attachmentUri, attachmentName, attachmentMime);
+    private void addBubble(String role, String text, List<ChatAttachment> attachments) {
+        View row = buildBubbleRow(role, text, attachments);
         if (row == null) return;
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2763,12 +2750,12 @@ public class MainActivity extends AppCompatActivity
         chatContainer.addView(row, lp);
     }
 
-    private View buildBubbleRow(String role, String text, String attachmentUri,
-                                String attachmentName, String attachmentMime) {
+    private View buildBubbleRow(String role, String text,
+                                List<ChatAttachment> attachments) {
         boolean hasText = text != null && !text.trim().isEmpty();
-        boolean hasAttachment = attachmentUri != null && !attachmentUri.isEmpty();
+        boolean hasAttachment = attachments != null && !attachments.isEmpty();
         boolean attachmentLabelOnly = hasAttachment && hasText
-                && text.trim().equals("📎 " + (attachmentName == null ? "" : attachmentName));
+                && text.trim().equals(attachmentLabel(attachments));
         if (!hasText && !hasAttachment) return null;
         boolean user = "user".equals(role);
         LinearLayout row = new LinearLayout(this);
@@ -2801,22 +2788,50 @@ public class MainActivity extends AppCompatActivity
             column.addView(bubble);
         }
         if (hasAttachment) {
-            TextView file = new TextView(this);
-            file.setText("📎 " + (attachmentName == null || attachmentName.isEmpty()
-                    ? "файл" : attachmentName));
-            file.setTextSize(13);
-            file.setTextColor(ThemeManager.color(this, R.color.primary));
-            file.setPadding(dp(12), dp(7), dp(12), dp(7));
-            file.setBackground(roundedBg(ThemeManager.color(this, R.color.surface_high),
-                    14, ThemeManager.color(this, R.color.outline)));
-            file.setOnClickListener(v -> openAttachment(attachmentUri, attachmentMime));
-            LinearLayout.LayoutParams fileLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            fileLp.topMargin = dp(4);
-            column.addView(file, fileLp);
+            int maxWidth = (int) (getResources().getDisplayMetrics().widthPixels * 0.82f);
+            for (ChatAttachment attachment : attachments) {
+                if (attachment == null || attachment.uri == null || attachment.uri.isEmpty()) {
+                    continue;
+                }
+                TextView file = new TextView(this);
+                file.setText("📎 " + (attachment.name == null || attachment.name.isEmpty()
+                        ? "файл" : attachment.name));
+                file.setTextSize(13);
+                file.setSingleLine(true);
+                file.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                file.setMaxWidth(maxWidth);
+                file.setTextColor(ThemeManager.color(this, R.color.primary));
+                file.setPadding(dp(12), dp(7), dp(12), dp(7));
+                file.setBackground(roundedBg(ThemeManager.color(this, R.color.surface_high),
+                        14, ThemeManager.color(this, R.color.outline)));
+                file.setOnClickListener(v -> openAttachment(attachment.uri, attachment.mime));
+                LinearLayout.LayoutParams fileLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (column.getChildCount() > 0) fileLp.topMargin = dp(4);
+                column.addView(file, fileLp);
+            }
         }
+        if (column.getChildCount() == 0) return null;
         row.addView(column);
         return row;
+    }
+
+    static String attachmentLabel(List<ChatAttachment> attachments) {
+        if (attachments == null || attachments.isEmpty()) return "";
+        if (attachments.size() == 1) {
+            ChatAttachment only = attachments.get(0);
+            return "📎 " + (only == null || only.name == null || only.name.isEmpty()
+                    ? "файл" : only.name);
+        }
+        StringBuilder out = new StringBuilder("📎 Файлы (")
+                .append(attachments.size()).append("): ");
+        for (int i = 0; i < attachments.size(); i++) {
+            ChatAttachment attachment = attachments.get(i);
+            if (i > 0) out.append(", ");
+            out.append(attachment == null || attachment.name == null
+                    || attachment.name.isEmpty() ? "файл" : attachment.name);
+        }
+        return out.toString();
     }
 
     private void openAttachment(String uri, String mime) {
@@ -2937,8 +2952,7 @@ public class MainActivity extends AppCompatActivity
             return;
         }
         String text = input.getText() == null ? "" : input.getText().toString().trim();
-        boolean hasAttachment = (attachmentBytes != null || attachmentUri != null)
-                && !attachmentName.isEmpty();
+        boolean hasAttachment = !pendingAttachments.isEmpty();
         if (text.isEmpty() && !hasAttachment) return;
         if (!hasAttachment && "/compact".equalsIgnoreCase(text)) {
             input.setText("");
@@ -2959,24 +2973,35 @@ public class MainActivity extends AppCompatActivity
                 resolved = command.prompt + (args.isEmpty() ? "" : "\n\n" + args);
             }
         }
-        String promptText = text.isEmpty() ? "Посмотри прикреплённый файл." : resolved;
+        final List<PendingAttachment> attachmentsSnapshot =
+                new ArrayList<>(pendingAttachments);
+        final List<ChatAttachment> chatAttachments = new ArrayList<>();
+        for (PendingAttachment attachment : attachmentsSnapshot) {
+            if (attachment != null && attachment.uri != null) {
+                chatAttachments.add(attachment.toChatAttachment());
+            }
+        }
+        String promptText = text.isEmpty()
+                ? (attachmentsSnapshot.size() > 1
+                ? "Посмотри прикреплённые файлы."
+                : "Посмотри прикреплённый файл.")
+                : resolved;
         String displayText = text;
         if (hasAttachment && displayText.isEmpty()) {
-            displayText = "📎 " + attachmentName;
+            displayText = attachmentLabel(chatAttachments);
         }
-        final ChatAttachment chatAttachment = hasAttachment && attachmentUri != null
-                ? new ChatAttachment(attachmentUri.toString(), attachmentName, attachmentMime)
-                : null;
         input.setText("");
         ChatStore.Session session = currentSession();
-        if (chatAttachment != null) {
-            chatStore.appendAttachment(session.id, "user", displayText, chatAttachment);
+        if (!chatAttachments.isEmpty()) {
+            chatStore.appendAttachments(session.id, "user", displayText, chatAttachments);
         } else {
             chatStore.append(session.id, "user", displayText);
         }
         renderChat();
         acquireWakeLock();
-        setStatus(hasAttachment ? "Отправляю вложение..." : "Думаю...");
+        setStatus(hasAttachment
+                ? (attachmentsSnapshot.size() > 1 ? "Отправляю вложения..." : "Отправляю вложение...")
+                : "Думаю...");
         busy = true;
 
         final String requestSession = session.id;
@@ -2985,8 +3010,7 @@ public class MainActivity extends AppCompatActivity
         final Object userContent;
         try {
             userContent = hasAttachment
-                    ? buildUserContent(promptText, attachmentName, attachmentMime,
-                    attachmentBytes, attachmentUri, attachmentSize)
+                    ? buildUserContent(this, promptText, attachmentsSnapshot)
                     : promptText;
         } catch (Exception e) {
             Log.e("VoiceAssistant", "attachment read failed", e);
@@ -3047,25 +3071,69 @@ public class MainActivity extends AppCompatActivity
         });
     }
 
-    private void pickFile() {
+    private void showAttachMenu() {
+        if (chatAttachButton == null) return;
+        PopupMenu popup = new PopupMenu(this, chatAttachButton);
+        popup.getMenu().add(0, ATTACH_PHOTOS_VIDEOS, 0, "Фото и видео");
+        popup.getMenu().add(0, ATTACH_DOCUMENTS, 1, "Документы");
+        popup.getMenu().add(0, ATTACH_AUDIO, 2, "Аудио");
+        popup.getMenu().add(0, ATTACH_ALL_FILES, 3, "Все файлы");
+        popup.setOnMenuItemClickListener(item -> {
+            switch (item.getItemId()) {
+                case ATTACH_PHOTOS_VIDEOS:
+                    pickFiles(ATTACH_PHOTOS_VIDEOS);
+                    return true;
+                case ATTACH_DOCUMENTS:
+                    pickFiles(ATTACH_DOCUMENTS);
+                    return true;
+                case ATTACH_AUDIO:
+                    pickFiles(ATTACH_AUDIO);
+                    return true;
+                case ATTACH_ALL_FILES:
+                    pickFiles(ATTACH_ALL_FILES);
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        popup.show();
+    }
+
+    private void pickFiles(int kind) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                "image/*", "text/*", "application/json", "application/xml",
-                "text/csv", "text/markdown", "application/pdf",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                "application/vnd.oasis.opendocument.text",
-                "application/vnd.oasis.opendocument.spreadsheet",
-                "application/vnd.oasis.opendocument.presentation",
-                "application/rtf", "text/html"
-        });
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        switch (kind) {
+            case ATTACH_PHOTOS_VIDEOS:
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+                break;
+            case ATTACH_DOCUMENTS:
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                        "text/*", "application/json", "application/xml",
+                        "text/csv", "text/markdown", "application/pdf",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "application/vnd.oasis.opendocument.text",
+                        "application/vnd.oasis.opendocument.spreadsheet",
+                        "application/vnd.oasis.opendocument.presentation",
+                        "application/rtf", "text/html"
+                });
+                break;
+            case ATTACH_AUDIO:
+                intent.setType("audio/*");
+                break;
+            case ATTACH_ALL_FILES:
+            default:
+                intent.setType("*/*");
+                break;
+        }
         try {
             startActivityForResult(intent, REQ_FILE);
         } catch (Exception e) {
-            toast("Не удалось открыть выбор файла");
+            toast("Не удалось открыть выбор файлов");
         }
     }
 
@@ -3073,11 +3141,48 @@ public class MainActivity extends AppCompatActivity
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_FILE || resultCode != RESULT_OK || data == null) return;
-        Uri uri = data.getData();
-        if (uri != null) readAttachment(uri);
+        List<Uri> uris = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) uris.add(uri);
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) return;
+        int added = 0;
+        int failed = 0;
+        for (Uri uri : uris) {
+            boolean exists = false;
+            for (PendingAttachment existing : pendingAttachments) {
+                if (existing.uri != null && existing.uri.equals(uri)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (exists) continue;
+            PendingAttachment attachment = readAttachment(uri);
+            if (attachment != null) {
+                pendingAttachments.add(attachment);
+                added++;
+            } else {
+                failed++;
+            }
+        }
+        if (added > 0) {
+            showAttachmentBar();
+            setStatus(pendingAttachments.size() == 1
+                    ? "Вложение готово: " + pendingAttachments.get(0).name
+                    : "Прикреплено файлов: " + pendingAttachments.size());
+        }
+        if (failed > 0) {
+            toast("Не удалось прочитать файлов: " + failed);
+        }
     }
 
-    private void readAttachment(Uri uri) {
+    private PendingAttachment readAttachment(Uri uri) {
         try {
             String name = "file";
             long size = -1;
@@ -3085,69 +3190,110 @@ public class MainActivity extends AppCompatActivity
                 if (cursor != null && cursor.moveToFirst()) {
                     int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                     int sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE);
-                    if (nameIndex >= 0) name = cursor.getString(nameIndex);
-                    if (sizeIndex >= 0) size = cursor.getLong(sizeIndex);
+                    if (nameIndex >= 0) {
+                        String queried = cursor.getString(nameIndex);
+                        if (queried != null && !queried.isEmpty()) name = queried;
+                    }
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        size = cursor.getLong(sizeIndex);
+                    }
                 }
             }
+            if (name == null || name.isEmpty() || "file".equals(name)) {
+                String segment = uri.getLastPathSegment();
+                if (segment != null && !segment.isEmpty()) name = segment;
+            }
             String mime = getContentResolver().getType(uri);
-            if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
-            attachmentName = name == null || name.isEmpty() ? "file" : name;
-            attachmentMime = mime;
-            attachmentUri = uri;
+            if (mime == null || mime.isEmpty()) mime = DocumentIO.mimeForName(name);
+            if ("application/octet-stream".equals(mime)) {
+                String guessed = DocumentIO.mimeForName(name);
+                if (!"application/octet-stream".equals(guessed)) mime = guessed;
+            }
+            try {
+                getContentResolver().takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+                // not all document providers offer persistable grants
+            }
             if (size > MAX_ATTACHMENT_BYTES) {
-                // A large file is attached by URI; its bytes are not inlined
-                // into the model request. This keeps big text/binary files
-                // attachable without loading them into memory.
-                attachmentBytes = null;
-                attachmentSize = size;
-                showAttachmentBar();
-                setStatus("Вложение готово: " + attachmentName);
-                return;
+                return new PendingAttachment(uri, name, mime, null, size);
             }
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            long total = 0;
             try (InputStream is = getContentResolver().openInputStream(uri)) {
                 if (is == null) throw new IllegalStateException("cannot open file");
                 byte[] buffer = new byte[16 * 1024];
                 int read;
-                long total = 0;
                 while ((read = is.read(buffer)) > 0) {
                     total += read;
                     if (total > MAX_ATTACHMENT_BYTES) {
-                        attachmentBytes = null;
-                        attachmentSize = total;
-                        showAttachmentBar();
-                        setStatus("Вложение готово: " + attachmentName);
-                        return;
+                        return new PendingAttachment(uri, name, mime, null, total);
                     }
                     out.write(buffer, 0, read);
                 }
             }
-            attachmentBytes = out.toByteArray();
-            attachmentSize = attachmentBytes.length;
-            showAttachmentBar();
-            setStatus("Вложение готово: " + attachmentName);
+            byte[] bytes = out.toByteArray();
+            return new PendingAttachment(uri, name, mime, bytes, bytes.length);
         } catch (Exception e) {
-            clearAttachment();
-            toast("Не удалось прочитать файл: " + e.getMessage());
+            Log.w("VoiceAssistant", "attachment read failed: " + e);
+            return null;
         }
     }
 
     private void showAttachmentBar() {
-        if (attachmentBar == null) return;
-        attachmentText.setText("📎 " + attachmentName + " · " + humanSize(attachmentSize));
+        if (attachmentBar == null || attachmentChips == null) return;
+        attachmentChips.removeAllViews();
+        if (pendingAttachments.isEmpty()) {
+            attachmentBar.setVisibility(View.GONE);
+            return;
+        }
+        for (final PendingAttachment attachment : pendingAttachments) {
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(dp(10), dp(4), dp(2), dp(4));
+            chip.setBackground(roundedBg(ThemeManager.color(this, R.color.surface), 14,
+                    ThemeManager.color(this, R.color.outline)));
+
+            TextView label = new TextView(this);
+            label.setText("📎 " + attachment.name + " · " + humanSize(attachment.size));
+            label.setTextSize(12);
+            label.setTextColor(ThemeManager.color(this, R.color.text_muted));
+            label.setSingleLine(true);
+            label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            label.setMaxWidth(dp(210));
+            chip.addView(label);
+
+            ImageButton remove = new ImageButton(this);
+            remove.setImageResource(R.drawable.ic_close);
+            remove.setScaleType(android.widget.ImageView.ScaleType.CENTER);
+            remove.setBackgroundColor(0x00000000);
+            remove.setColorFilter(ThemeManager.color(this, R.color.text_muted));
+            remove.setPadding(dp(6), dp(6), dp(6), dp(6));
+            remove.setContentDescription("Убрать " + attachment.name);
+            remove.setOnClickListener(v -> {
+                pendingAttachments.remove(attachment);
+                showAttachmentBar();
+                setStatus(pendingAttachments.isEmpty()
+                        ? "Вложения убраны" : "Вложений: " + pendingAttachments.size());
+            });
+            chip.addView(remove, new LinearLayout.LayoutParams(dp(32), dp(32)));
+
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            chipLp.rightMargin = dp(6);
+            attachmentChips.addView(chip, chipLp);
+        }
         attachmentBar.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
     }
 
     private void clearAttachment() {
-        attachmentBytes = null;
-        attachmentUri = null;
-        attachmentName = "";
-        attachmentMime = "";
-        attachmentSize = 0;
+        pendingAttachments.clear();
+        if (attachmentChips != null) attachmentChips.removeAllViews();
         if (attachmentBar != null) attachmentBar.setVisibility(View.GONE);
     }
 
-    private String humanSize(long bytes) {
+    private static String humanSize(long bytes) {
         if (bytes < 1024) return bytes + " Б";
         if (bytes < 1024 * 1024) return String.format(Locale.getDefault(), "%.1f КБ", bytes / 1024.0);
         return String.format(Locale.getDefault(), "%.1f МБ", bytes / (1024.0 * 1024.0));
@@ -3668,72 +3814,97 @@ public class MainActivity extends AppCompatActivity
                 lastUserContent, voiceMode, freshContext);
     }
 
-    private Object buildUserContent(String text, String attachmentName,
-                                    String mimeType, byte[] bytes,
-                                    Uri uri, long size) throws Exception {
+    static Object buildUserContent(Context context, String text,
+                                   List<PendingAttachment> attachments) throws Exception {
         String prompt = text == null ? "" : text;
-        if ((bytes == null || bytes.length == 0)
-                && (attachmentName == null || attachmentName.isEmpty())) {
-            return prompt;
+        if (attachments == null || attachments.isEmpty()) return prompt;
+        StringBuilder textBody = new StringBuilder(prompt);
+        List<PendingAttachment> images = new ArrayList<>();
+        int totalBudget = 24_000;
+        int perFileBudget = Math.max(1_000, 24_000 / Math.max(1, attachments.size()));
+        for (PendingAttachment attachment : attachments) {
+            if (attachment == null) continue;
+            String mime = attachment.mime == null || attachment.mime.isEmpty()
+                    ? "application/octet-stream" : attachment.mime;
+            String lower = mime.toLowerCase(Locale.ROOT);
+            boolean hasBytes = attachment.bytes != null && attachment.bytes.length > 0;
+            if (lower.startsWith("image/") && hasBytes) {
+                images.add(attachment);
+                continue;
+            }
+            int limit = Math.max(0, Math.min(perFileBudget, totalBudget));
+            String block = attachmentTextBlock(context, attachment, limit);
+            if (block.isEmpty()) continue;
+            if (textBody.length() > 0) textBody.append("\n\n");
+            textBody.append(block);
+            totalBudget = Math.max(0, totalBudget - Math.min(limit, block.length()));
         }
-        String mime = mimeType == null ? "application/octet-stream" : mimeType;
-        String lower = mime.toLowerCase(Locale.ROOT);
-        String uriText = uri == null ? "" : "\nURI: " + uri;
-        long actualSize = bytes != null ? bytes.length : size;
-        boolean hasBytes = bytes != null && bytes.length > 0;
-        if (lower.startsWith("image/") && hasBytes) {
-            JSONArray content = new JSONArray();
-            JSONObject textPart = new JSONObject();
-            textPart.put("type", "text");
-            textPart.put("text", prompt.isEmpty() ? "Посмотри прикреплённое изображение." : prompt);
-            content.put(textPart);
+        if (images.isEmpty()) return textBody.toString();
+
+        JSONArray content = new JSONArray();
+        JSONObject textPart = new JSONObject();
+        textPart.put("type", "text");
+        textPart.put("text", textBody.length() > 0 ? textBody.toString()
+                : (images.size() == 1 ? "Посмотри прикреплённое изображение."
+                : "Посмотри прикреплённые изображения."));
+        content.put(textPart);
+        for (PendingAttachment image : images) {
             JSONObject imagePart = new JSONObject();
             imagePart.put("type", "image_url");
             JSONObject imageUrl = new JSONObject();
-            imageUrl.put("url", "data:" + mime + ";base64,"
-                    + Base64.encodeToString(bytes, Base64.NO_WRAP));
+            imageUrl.put("url", "data:" + image.mime + ";base64,"
+                    + Base64.encodeToString(image.bytes, Base64.NO_WRAP));
             imagePart.put("image_url", imageUrl);
             content.put(imagePart);
-            return content;
         }
-        if (DocumentIO.isLegacyDoc(attachmentName, mime)) {
-            return (prompt.isEmpty() ? "" : prompt + "\n\n")
-                    + "[Файл .doc не поддерживается. Сохраните его как .docx и приложите снова.]";
+        return content;
+    }
+
+    private static String attachmentTextBlock(Context context, PendingAttachment attachment,
+                                              int limit) {
+        String name = attachment.name == null || attachment.name.isEmpty()
+                ? "file" : attachment.name;
+        String mime = attachment.mime == null || attachment.mime.isEmpty()
+                ? "application/octet-stream" : attachment.mime;
+        String lower = mime.toLowerCase(Locale.ROOT);
+        String uriText = attachment.uri == null ? "" : "\nURI: " + attachment.uri;
+        boolean hasBytes = attachment.bytes != null && attachment.bytes.length > 0;
+        long actualSize = hasBytes ? attachment.bytes.length : attachment.size;
+        if (DocumentIO.isLegacyDoc(name, mime)) {
+            return "[Файл .doc не поддерживается. Сохраните его как .docx и приложите снова.]";
         }
-        if (DocumentIO.isReadable(attachmentName, mime)) {
-            if (hasBytes || uri != null) {
-                try (InputStream is = uri != null
-                        ? getContentResolver().openInputStream(uri)
-                        : new java.io.ByteArrayInputStream(bytes)) {
-                    String fileText = DocumentIO.read(this, is, attachmentName, mime, 24_000);
-                    return (prompt.isEmpty() ? "" : prompt + "\n\n")
-                            + "[Файл: " + attachmentName + "]\n" + fileText;
-                } catch (Exception e) {
-                    throw new Exception("Не удалось прочитать файл: "
-                            + (e.getMessage() == null ? e.toString() : e.getMessage()));
-                }
+        if (DocumentIO.isReadable(name, mime)) {
+            if (limit <= 0) {
+                return "[Приложен файл: " + name + ", " + mime + ", "
+                        + humanSize(actualSize) + ". Лимит текста исчерпан; содержимое "
+                        + "не передано." + uriText + "]";
             }
-            return (prompt.isEmpty() ? "" : prompt + "\n\n")
-                    + "[Приложен файл: " + attachmentName + ", " + humanSize(actualSize)
-                    + ". Не удалось открыть содержимое." + uriText + "]";
+            try (InputStream is = hasBytes
+                    ? new java.io.ByteArrayInputStream(attachment.bytes)
+                    : (attachment.uri != null
+                    ? context.getContentResolver().openInputStream(attachment.uri) : null)) {
+                if (is == null) throw new IllegalStateException("cannot open file");
+                String fileText = DocumentIO.read(context, is, name, mime, limit);
+                return "[Файл: " + name + "]\n" + fileText;
+            } catch (Exception e) {
+                return "[Приложен файл: " + name + ", " + humanSize(actualSize)
+                        + ". Не удалось открыть содержимое." + uriText + "]";
+            }
         }
         if (lower.startsWith("text/") || lower.contains("json") || lower.contains("xml")
                 || lower.contains("csv") || lower.contains("yaml") || lower.contains("markdown")) {
             if (hasBytes) {
-                String fileText = new String(bytes, StandardCharsets.UTF_8);
-                if (fileText.length() <= 24_000) {
-                    prompt = (prompt.isEmpty() ? "" : prompt + "\n\n")
-                            + "[Файл: " + attachmentName + "]\n" + fileText;
-                    return prompt;
+                String fileText = new String(attachment.bytes, StandardCharsets.UTF_8);
+                if (limit > 0 && fileText.length() > limit) {
+                    fileText = fileText.substring(0, limit) + "\n…[файл обрезан]";
                 }
+                if (!fileText.isEmpty()) return "[Файл: " + name + "]\n" + fileText;
             }
-            return (prompt.isEmpty() ? "" : prompt + "\n\n")
-                    + "[Приложен текстовый файл: " + attachmentName + ", " + mime + ", "
+            return "[Приложен текстовый файл: " + name + ", " + mime + ", "
                     + humanSize(actualSize) + ". Содержимое не передано из-за размера; "
                     + "файл приложен к сообщению и доступен на телефоне." + uriText + "]";
         }
-        return (prompt.isEmpty() ? "" : prompt + "\n\n")
-                + "[Приложен файл: " + attachmentName + ", " + mime + ", "
+        return "[Приложен файл: " + name + ", " + mime + ", "
                 + humanSize(actualSize) + ". Содержимое не передано, файл приложен к сообщению."
                 + uriText + "]";
     }

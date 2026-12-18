@@ -21,7 +21,7 @@ import java.util.Set;
  */
 public final class AppDatabase extends SQLiteOpenHelper {
     private static final String DB = "opencode_voice.db";
-    private static final int VERSION = 7;
+    private static final int VERSION = 8;
     private static final java.util.Map<String, AppDatabase> INSTANCES =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -60,7 +60,7 @@ public final class AppDatabase extends SQLiteOpenHelper {
                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,"
                 + "position INTEGER NOT NULL, role TEXT, content TEXT, created_at INTEGER,"
                 + "attachment_uri TEXT, attachment_name TEXT, attachment_mime TEXT,"
-                + "agent_run_id TEXT)");
+                + "attachments_json TEXT, agent_run_id TEXT)");
         db.execSQL("CREATE INDEX idx_messages_session ON messages(session_id, position)");
         db.execSQL("CREATE TABLE runs ("
                 + "id TEXT PRIMARY KEY, session_id TEXT, parent_run_id TEXT, agent_id TEXT,"
@@ -142,6 +142,13 @@ public final class AppDatabase extends SQLiteOpenHelper {
         if (oldVersion < 5) createPermissionTables(db);
         if (oldVersion < 6) createPermissionTables(db);
         if (oldVersion < 7) createTerminalTable(db);
+        if (oldVersion < 8) {
+            try {
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachments_json TEXT");
+            } catch (Exception ignored) {
+                // column already exists
+            }
+        }
     }
 
     public boolean isMigrated(String key) {
@@ -191,9 +198,7 @@ public final class AppDatabase extends SQLiteOpenHelper {
                     msg.put("role", message.role);
                     msg.put("content", message.content);
                     msg.put("created_at", message.createdAt);
-                    msg.put("attachment_uri", message.attachmentUri);
-                    msg.put("attachment_name", message.attachmentName);
-                    msg.put("attachment_mime", message.attachmentMime);
+                    putMessageAttachments(msg, message);
                     msg.put("agent_run_id", message.agentRunId);
                     db.insert("messages", null, msg);
                 }
@@ -231,14 +236,7 @@ public final class AppDatabase extends SQLiteOpenHelper {
                     "SELECT * FROM messages WHERE session_id=? ORDER BY position ASC",
                     new String[]{session.id})) {
                 while (cursor.moveToNext()) {
-                    ChatStore.Message message = new ChatStore.Message(
-                            read(cursor, "role"), read(cursor, "content"),
-                            readLong(cursor, "created_at"),
-                            read(cursor, "attachment_uri"),
-                            read(cursor, "attachment_name"),
-                            read(cursor, "attachment_mime"));
-                    message.agentRunId = read(cursor, "agent_run_id");
-                    session.messages.add(message);
+                    session.messages.add(readMessage(cursor));
                 }
             } catch (Exception ignored) {
                 // keep the session metadata even if a message row is damaged
@@ -276,14 +274,7 @@ public final class AppDatabase extends SQLiteOpenHelper {
                 "SELECT * FROM messages WHERE session_id=? ORDER BY position ASC",
                 new String[]{session.id})) {
             while (cursor.moveToNext()) {
-                ChatStore.Message message = new ChatStore.Message(
-                        read(cursor, "role"), read(cursor, "content"),
-                        readLong(cursor, "created_at"),
-                        read(cursor, "attachment_uri"),
-                        read(cursor, "attachment_name"),
-                        read(cursor, "attachment_mime"));
-                message.agentRunId = read(cursor, "agent_run_id");
-                session.messages.add(message);
+                session.messages.add(readMessage(cursor));
             }
         } catch (Exception ignored) {
             // keep the session metadata
@@ -341,9 +332,7 @@ public final class AppDatabase extends SQLiteOpenHelper {
             values.put("role", message.role);
             values.put("content", message.content);
             values.put("created_at", message.createdAt);
-            values.put("attachment_uri", message.attachmentUri);
-            values.put("attachment_name", message.attachmentName);
-            values.put("attachment_mime", message.attachmentMime);
+            putMessageAttachments(values, message);
             values.put("agent_run_id", message.agentRunId);
             db.insert("messages", null, values);
             int count = rawInt(db, "SELECT COUNT(*) FROM messages WHERE session_id=?",
@@ -1056,6 +1045,45 @@ public final class AppDatabase extends SQLiteOpenHelper {
         } catch (Exception ignored) {
             // best effort
         }
+    }
+
+    private static void putMessageAttachments(ContentValues values,
+                                              ChatStore.Message message) {
+        java.util.ArrayList<ChatAttachment> list = new java.util.ArrayList<>(message.attachments);
+        if (list.isEmpty() && message.attachmentUri != null
+                && !message.attachmentUri.isEmpty()) {
+            list.add(new ChatAttachment(message.attachmentUri, message.attachmentName,
+                    message.attachmentMime));
+        }
+        ChatAttachment first = list.isEmpty() ? null : list.get(0);
+        values.put("attachment_uri", first == null ? "" : first.uri);
+        values.put("attachment_name", first == null ? "" : first.name);
+        values.put("attachment_mime", first == null ? "" : first.mime);
+        values.put("attachments_json", ChatAttachment.toJsonArray(list).toString());
+    }
+
+    private static ChatStore.Message readMessage(Cursor cursor) {
+        ChatStore.Message message = new ChatStore.Message(
+                read(cursor, "role"), read(cursor, "content"),
+                readLong(cursor, "created_at"));
+        String legacyUri = read(cursor, "attachment_uri");
+        if (!legacyUri.isEmpty()) {
+            message.addAttachment(new ChatAttachment(legacyUri,
+                    read(cursor, "attachment_name"), read(cursor, "attachment_mime")));
+        }
+        String json = read(cursor, "attachments_json");
+        if (!json.isEmpty()) {
+            try {
+                JSONArray array = new JSONArray(json);
+                if (array.length() > 0) {
+                    message.setAttachments(ChatAttachment.fromJsonArray(array));
+                }
+            } catch (Exception ignored) {
+                // keep legacy attachment fallback
+            }
+        }
+        message.agentRunId = read(cursor, "agent_run_id");
+        return message;
     }
 
     private static String read(Cursor cursor, String column) {
