@@ -155,8 +155,9 @@ Cloudflare-туннеля и PC-скриптов: нативные библио�
 - `ChatAttachment`/`PendingAttachment` — вложения сообщений (URI, имя, MIME) и
   черновики композера; у сообщения может быть несколько вложений. В SQLite
   (v8) они хранятся в `messages.attachments_json` с обратной совместимостью
-  старых колонок `attachment_uri/name/mime`. Скрепка открывает `PopupMenu`
-  типов файлов, системный выборщик работает с `EXTRA_ALLOW_MULTIPLE`;
+  старых колонок `attachment_uri/name/mime`. Скрепка открывает кастомное
+  `PopupWindow`-меню в цветах темы (карточка `surface` с обводкой и
+  векторными иконками), системный выборщик работает с `EXTRA_ALLOW_MULTIPLE`;
   `MainActivity.buildUserContent` объединяет несколько текстов/документов в
   общем лимите и добавляет несколько `image_url` частей для изображений.
 - `ChatDisplayPreferences` — настройка «Показывать подробности агента»

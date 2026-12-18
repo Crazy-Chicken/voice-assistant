@@ -10,7 +10,9 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -36,8 +38,10 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -47,7 +51,6 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.appcompat.widget.PopupMenu;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -3072,31 +3075,90 @@ public class MainActivity extends AppCompatActivity
     }
 
     private void showAttachMenu() {
-        if (chatAttachButton == null) return;
-        PopupMenu popup = new PopupMenu(this, chatAttachButton);
-        popup.getMenu().add(0, ATTACH_PHOTOS_VIDEOS, 0, "Фото и видео");
-        popup.getMenu().add(0, ATTACH_DOCUMENTS, 1, "Документы");
-        popup.getMenu().add(0, ATTACH_AUDIO, 2, "Аудио");
-        popup.getMenu().add(0, ATTACH_ALL_FILES, 3, "Все файлы");
-        popup.setOnMenuItemClickListener(item -> {
-            switch (item.getItemId()) {
-                case ATTACH_PHOTOS_VIDEOS:
-                    pickFiles(ATTACH_PHOTOS_VIDEOS);
-                    return true;
-                case ATTACH_DOCUMENTS:
-                    pickFiles(ATTACH_DOCUMENTS);
-                    return true;
-                case ATTACH_AUDIO:
-                    pickFiles(ATTACH_AUDIO);
-                    return true;
-                case ATTACH_ALL_FILES:
-                    pickFiles(ATTACH_ALL_FILES);
-                    return true;
-                default:
-                    return false;
-            }
+        if (chatAttachButton == null || isFinishing()) return;
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundedBg(ThemeManager.color(this, R.color.surface), 20,
+                ThemeManager.color(this, R.color.outline)));
+        card.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+        TextView title = new TextView(this);
+        title.setText("Прикрепить");
+        title.setTextSize(11);
+        title.setLetterSpacing(0.08f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(ThemeManager.color(this, R.color.text_muted));
+        title.setPadding(dp(12), dp(4), dp(12), dp(5));
+        card.addView(title);
+
+        final PopupWindow[] holder = new PopupWindow[1];
+        addAttachMenuItem(card, holder, R.drawable.ic_attach_media,
+                "Фото и видео", () -> pickFiles(ATTACH_PHOTOS_VIDEOS));
+        addAttachMenuItem(card, holder, R.drawable.ic_attach_document,
+                "Документы", () -> pickFiles(ATTACH_DOCUMENTS));
+        addAttachMenuItem(card, holder, R.drawable.ic_attach_audio,
+                "Аудио", () -> pickFiles(ATTACH_AUDIO));
+        addAttachMenuItem(card, holder, R.drawable.ic_attach_files,
+                "Все файлы", () -> pickFiles(ATTACH_ALL_FILES));
+
+        int width = dp(232);
+        card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int height = card.getMeasuredHeight();
+        PopupWindow popup = new PopupWindow(card, width, height, true);
+        holder[0] = popup;
+        popup.setBackgroundDrawable(new ColorDrawable(0x00000000));
+        popup.setOutsideTouchable(true);
+        popup.setFocusable(true);
+        popup.setElevation(dp(12));
+        int yOffset = -(chatAttachButton.getHeight() + height + dp(10));
+        popup.showAsDropDown(chatAttachButton, -dp(4), yOffset);
+    }
+
+    private void addAttachMenuItem(LinearLayout parent, PopupWindow[] holder,
+                                   int iconRes, String label, Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(8), 0, dp(10), 0);
+        row.setMinimumHeight(dp(46));
+        row.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(withAlpha(
+                        ThemeManager.color(this, R.color.primary), 0x33)),
+                null, roundedBg(0xFFFFFFFF, 14, 0)));
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(iconRes);
+        icon.setScaleType(ImageView.ScaleType.CENTER);
+        icon.setColorFilter(ThemeManager.color(this, R.color.primary));
+        icon.setBackground(roundedBg(ThemeManager.color(this, R.color.surface_high),
+                12, 0));
+        icon.setPadding(dp(7), dp(7), dp(7), dp(7));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        iconLp.rightMargin = dp(10);
+        row.addView(icon, iconLp);
+
+        TextView text = new TextView(this);
+        text.setText(label);
+        text.setTextSize(15);
+        text.setSingleLine(true);
+        text.setTextColor(ThemeManager.color(this, R.color.text));
+        row.addView(text, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        row.setOnClickListener(v -> {
+            PopupWindow popup = holder[0];
+            if (popup != null) popup.dismiss();
+            action.run();
         });
-        popup.show();
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(1);
+        parent.addView(row, rowLp);
+    }
+
+    private static int withAlpha(int color, int alpha) {
+        return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
     }
 
     private void pickFiles(int kind) {
